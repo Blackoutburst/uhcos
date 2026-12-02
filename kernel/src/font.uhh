@@ -1,0 +1,5 @@
+#include <memory.uhh>
+
+namespace Font {
+    U0 getChar(const U8 c, U8 buff[])
+}
