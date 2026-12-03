@@ -1,0 +1,123 @@
+#include <cli.uhh>
+#include <keyboard.uhh>
+#include <clock.uhh>
+#include <graphics.uhh>
+#include <font.uhh>
+
+namespace CLI {
+    static const I32 HISTORY_SIZE = 1000 
+    static const I32 MSG_LENGTH = 1024
+    static const I32 BLINK_SPEED = 500
+    static const I32 FONT_SCALE = 5
+    static const I32 FONT_SIZE = 5 * FONT_SCALE
+    static const I32 MARGIN = 10
+
+    static U8 history[HISTORY_SIZE][MSG_LENGTH] = {{ 0 }}
+    static U8 msg[MSG_LENGTH] = { 0 }
+    static I32 cursorPosition = 0
+    static I32 previousCursorPosition = 0
+    static U64 lastKeyTime = 0
+
+    U0 __init() {
+        for (I32 count = 0; count < HISTORY_SIZE; count++) {
+            for (I32 length = 0; length < MSG_LENGTH; length++) {
+                history[count][length] = 0
+            }
+        }
+    }
+
+    U0 __clear_input() {
+        for (I32 i = 0; i < MSG_LENGTH; i++) msg[i] = 0
+        cursorPosition = 0
+    }
+
+    U0 __append_msg() {
+        for (I32 i = HISTORY_SIZE-1; i > 1; i--) {
+            for (I32 j = 0; j < MSG_LENGTH; j++) { 
+                history[i][j] = history[i-1][j]
+            }
+        }
+        for (I32 i = 0; i < MSG_LENGTH; i++) { 
+            history[HISTORY_SIZE-1][i] = msg[i] 
+        }
+    }
+
+    I32 __msg_length() {
+        I32 length = 0
+        for (I32 i = 0; i < MSG_LENGTH; i++) {
+            if (msg[i]) length++
+        }
+        
+        return length
+    }
+
+    U0 __drawCursor(I32 position, I32 r, I32 g, I32 b) {
+        Graphics.quad(MARGIN + position * (FONT_SIZE + FONT_SCALE), MARGIN + FONT_SIZE, FONT_SIZE, FONT_SCALE, r, g, b)
+    }
+
+    U0 __cleanCursor() {
+        if (previousCursorPosition != cursorPosition) __drawCursor(previousCursorPosition, 0,0,0)
+    
+        previousCursorPosition = cursorPosition
+    }
+
+    U0 __drawInput() {
+        for (I32 i = 0; i < MSG_LENGTH; i++) {
+            if (!msg[i]) 
+                Graphics.quad(MARGIN + i * (FONT_SCALE + FONT_SIZE), MARGIN, FONT_SIZE, FONT_SIZE, 0, 0, 0)
+            else {
+                U8 buff[25] = { 0 }
+                Font.getChar(buff, msg[i])
+                Graphics.font(buff, MARGIN + i * (FONT_SCALE + FONT_SIZE), MARGIN, FONT_SCALE)
+            }
+        }
+    }
+
+    U0 update() {
+        Keyboard.Event.It e
+        while (Keyboard.poll(&e)) {
+            if (!e.pressed) continue
+            lastKeyTime = Clock.ms()
+
+            if (e.code == KEY_LEFT && cursorPosition > 0)
+                cursorPosition--
+
+            if (e.code == KEY_RIGHT && cursorPosition < __msg_length())
+                cursorPosition++
+
+            if (e.code == KEY_ENTER) {
+                if (msg[0]) {
+                    __append_msg()
+                    __clear_input()
+                }
+                
+            }
+
+            if (e.symbol >= 32 && e.symbol <= 126 && __msg_length() < MSG_LENGTH) {
+                if (msg[cursorPosition]) {
+                    for (I32 i = MSG_LENGTH - 1; i > cursorPosition; i--) {
+                        msg[i] = msg[i-1]
+                    }
+                }
+                msg[cursorPosition] = e.symbol
+                cursorPosition++
+            }
+
+            if (e.code == KEY_BACKSPACE && __msg_length() > 0 && cursorPosition > 0) {
+                cursorPosition--
+                 for (I32 i = cursorPosition; msg[i]; i++) {
+                    msg[i] = msg[i+1]
+                }
+            }
+            __cleanCursor()
+            __drawInput()
+        }
+    }
+
+    U0 render() {
+        if ((((Clock.ms() - lastKeyTime) / (BLINK_SPEED/2)) % 2) == 0) {
+            U8 c = 255 * (1-(((Clock.ms() - lastKeyTime) / BLINK_SPEED) % 2))
+            __drawCursor(cursorPosition, c, c, c)
+        }
+    }
+}

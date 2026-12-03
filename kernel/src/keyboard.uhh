@@ -133,25 +133,45 @@ namespace Keyboard {
     #define RELEASE_CODE      0x80
     #define EXTENDED_PREFIX   0xE0
     #define PAUSE_PREFIX      0xE1
-    
-    #define RELEASED 0
-    #define PRESSED 1
-    #define DOWN 2
+
+    static const I32 KEYS_COUNT = 256
+    static const I32 EVENT_QUEUE_SIZE = 64
+
+    static const U8 MOD_SHIFT = 0x01
+    static const U8 MOD_CTRL  = 0x02
+    static const U8 MOD_ALT   = 0x04
+    static const U8 MOD_CAPS  = 0x08
 
     namespace Key {
         self {
-            U8 code = 0
-            U8 status = 0
+            U8 down = 0
+            U8 pressed = 0
+            U8 released = 0
         }
     }
 
-    U8 poll()
-    U8 getChar(U8 code)
+    namespace Event {
+        self {
+            U8 code = 0
+            U8 symbol = 0
+            U8 pressed = 0
+            U8 repeat = 0
+            U8 modifiers = 0
+        }
+    }
+
+
+    U8 poll(Event* out)
     U8 isKeyPressed(U8 code)
     U8 isKeyReleased(U8 code)
     U8 isKeyDown(U8 code)
 
-    U0 __update()
-    Key __find_key(U8 code)
+    U0 __begin()
+    U0 __end()
+    U8 __modifiers()
+    U0 __push(Event ev)
+    U8 __symbol(U8 code)
+    U0 __handle_byte(U8 byte)
+    U0 __set_key(U8 code, U8 pressed)
 }
 

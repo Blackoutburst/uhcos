@@ -4,6 +4,7 @@
 #include <kernel.uhh>
 #include <clock.uhh>
 #include <graphics.uhh>
+#include <cli.uhh>
 
 namespace {
 
@@ -103,8 +104,9 @@ extern "C" U0 kmain() {
             hcf()
         }
 
-        Clock.__init()
         Graphics.__init(framebuffer)
+        Clock.__init()
+        CLI.__init()
 
         main()
     }

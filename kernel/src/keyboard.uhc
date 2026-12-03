@@ -3,95 +3,142 @@
 
 namespace Keyboard {
     static const U8 keymap[128] = {
-        0,    '\'',   '1',  '2',  '3',  '4',  '5',  '6',  '7',  '8',  '9',  '0',  '-',  '=',  '\b', '\t',
+        0,    27,   '1',  '2',  '3',  '4',  '5',  '6',  '7',  '8',  '9',  '0',  '-',  '=',  '\b', '\t',
         'q',  'w',  'e',  'r',  't',  'y',  'u',  'i',  'o',  'p',  '[',  ']',  '\n', 0,    'a',  's',
         'd',  'f',  'g',  'h',  'j',  'k',  'l',  ';',  '\'', '`',  0,    '\\', 'z',  'x',  'c',  'v',
         'b',  'n',  'm',  ',',  '.',  '/',  0,    '*',  0,    ' '
     }
 
     static const U8 keymap_shift[128] = {
-        0,    '\'',   '!',  '@',  '#',  '$',  '%',  '^',  '&',  '*',  '(',  ')',  '_',  '+',  '\b', '\t',
+        0,    27,   '!',  '@',  '#',  '$',  '%',  '^',  '&',  '*',  '(',  ')',  '_',  '+',  '\b', '\t',
         'Q',  'W',  'E',  'R',  'T',  'Y',  'U',  'I',  'O',  'P',  '{',  '}',  '\n', 0,    'A',  'S',
         'D',  'F',  'G',  'H',  'J',  'K',  'L',  ':',  '"',  '~',  0,    '|',  'Z',  'X',  'C',  'V',
         'B',  'N',  'M',  '<',  '>',  '?',  0,    '*',  0,    ' '
     }
 
-    static U8 shift = 0
     static U8 caps = 0
     static U8 extended = 0
+    static U8 pauseSkip = 0
 
-    static Key keys[255] = { { 0 } }
+    static Key keys[KEYS_COUNT] = { { 0 } }
 
-    U0 __update() {
-        for (I32 i = 0; i < 255; i++) {
-            if (keys[i].status == PRESSED) {
-                keys[i].status = DOWN
-            }
-        }
+    static Event queue[EVENT_QUEUE_SIZE] = { { 0 } }
+    static I32 queueHead = 0
+    static I32 queueTail = 0
+
+    U0 __push(Event ev) {
+        I32 next = (queueTail + 1) % EVENT_QUEUE_SIZE
+        if (next == queueHead) return
+        queue[queueTail] = ev
+        queueTail = next
     }
 
-    
-    Key __find_key(U8 code) {
-        for (I32 i = 0; i < 255; i++) {
-            if (keys[i].code == code) {
-                return keys[i]
-            }
-        } 
-        return { 0 } 
-    }
-
-    U8 poll() {
-        __update()
-    
-        if (IOPort.in(0x64) & 1) return IOPort.in(0x60)
-        return 0
-    }
-
-    U8 getChar(U8 code) {
-        if (code == 0xE0) { 
-            extended = 1
-            return 0 
-        }
-        if (extended) { 
-            extended = 0 
-            return 0 
+    U8 __symbol(U8 code) {
+        if (code & KEY_EXTENDED) {
+            if (code == KEY_KEYPAD_ENTER) return '\n'
+            if (code == KEY_KEYPAD_SLASH) return '/'
+            return 0
         }
 
-        U8 released = code & RELEASE_CODE
-        U8 key = code & 0x7F
-
-        if (key == KEY_LSHIFT || key == KEY_RSHIFT) { 
-            shift = !released
-            return 0 
-        }
-        
-        if (key == KEY_CAPSLOCK && !released) { 
-            caps = !caps 
-            return 0 
-        }
-        
-        if (released) return 0
-
-        U8 c = shift ? keymap_shift[key] : keymap[key]
+        U8 shift = keys[KEY_LSHIFT].down || keys[KEY_RSHIFT].down
+        U8 c = shift ? keymap_shift[code] : keymap[code]
         if (caps && c >= 'a' && c <= 'z') c -= 32
         else if (caps && c >= 'A' && c <= 'Z') c += 32
-        
+
         return c
     }
 
+    U0 __set_key(U8 code, U8 pressed) {
+        U8 repeat = pressed && keys[code].down
+
+        if (pressed) {
+            if (!repeat) keys[code].pressed = 1
+            keys[code].down = 1
+            if (code == KEY_CAPSLOCK && !repeat) caps = !caps
+        } else {
+            keys[code].down = 0
+            keys[code].released = 1
+        }
+
+        Event ev
+        ev.code = code
+        ev.pressed = pressed
+        ev.repeat = repeat
+        ev.modifiers = __modifiers()
+        ev.symbol = pressed ? __symbol(code) : 0
+        __push(ev)
+    }
+
+    U0 __handle_byte(U8 byte) {
+        if (pauseSkip) {
+            pauseSkip--
+            return
+        }
+        if (byte == PAUSE_PREFIX) {
+            pauseSkip = 5
+            __set_key(KEY_PAUSE, 1)
+            __set_key(KEY_PAUSE, 0)
+            return
+        }
+
+        if (byte == EXTENDED_PREFIX) {
+            extended = 1
+            return
+        }
+
+        if (byte == 0x00 || byte == 0xFF) {
+            extended = 0
+            return
+        }
+
+        U8 pressed = !(byte & RELEASE_CODE)
+        U8 code = byte & 0x7F
+
+        if (extended) {
+            extended = 0
+            if (code == KEY_LSHIFT || code == KEY_RSHIFT) return
+            code |= KEY_EXTENDED
+        }
+
+        __set_key(code, pressed)
+    }
+
+    U0 __begin() {
+        while (IOPort.in(0x64) & 1) __handle_byte(IOPort.in(0x60))
+    }
+
+    U0 __end() {
+        for (I32 i = 0; i < KEYS_COUNT; i++) {
+            keys[i].pressed = 0
+            keys[i].released = 0
+        }
+    }
+
+    U8 poll(Event* out) {
+        if (queueHead == queueTail) return 0
+        *out = queue[queueHead]
+        queueHead = (queueHead + 1) % EVENT_QUEUE_SIZE
+        return 1
+    }
+
+    U8 __modifiers() {
+        U8 mods = 0
+        if (keys[KEY_LSHIFT].down || keys[KEY_RSHIFT].down) mods |= MOD_SHIFT
+        if (keys[KEY_LCONTROL].down || keys[KEY_RCONTROL].down) mods |= MOD_CTRL
+        if (keys[KEY_LALT].down || keys[KEY_RALT].down) mods |= MOD_ALT
+        if (caps) mods |= MOD_CAPS
+        return mods
+    }
+
     U8 isKeyPressed(U8 code) {
-        Key k = __find_key(code)
-        return k.status == PRESSED
+        return keys[code].pressed
     }
 
     U8 isKeyReleased(U8 code) {
-        Key k = __find_key(code)
-        return k.status == RELEASED
+        return keys[code].released
     }
 
     U8 isKeyDown(U8 code) {
-        Key k = __find_key(code)
-        return k.status == DOWN
+        return keys[code].down
     }
-    
 }
