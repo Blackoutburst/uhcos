@@ -9,4 +9,5 @@ namespace Graphics {
     U0 __draw(I32 x, I32 y, U8 r, U8 g, U8 b)
     U0 quad(I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b)
     U0 font(U8 buff[], I32 x, I32 y, I32 scale)
+    U0 framebufferSize(U64* framebufferSize)
 }

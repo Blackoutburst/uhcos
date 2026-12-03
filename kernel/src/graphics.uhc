@@ -38,4 +38,9 @@ namespace Graphics {
             buff[i] ? quad(x + xo, y + yo, scale, scale, 255, 255, 255) : quad(x + xo, y + yo, scale, scale, 0, 0, 0)
         }
     }
+    
+    U0 framebufferSize(U64* framebufferSize) {
+        framebufferSize[0] = fb->width
+        framebufferSize[1] = fb->height
+    }
 }

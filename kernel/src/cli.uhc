@@ -10,7 +10,7 @@ namespace CLI {
     static const I32 BLINK_SPEED = 500
     static const I32 FONT_SCALE = 5
     static const I32 FONT_SIZE = 5 * FONT_SCALE
-    static const I32 MARGIN = 10
+    static const I32 MARGIN = 20
 
     static U8 history[HISTORY_SIZE][MSG_LENGTH] = {{ 0 }}
     static U8 msg[MSG_LENGTH] = { 0 }
@@ -27,8 +27,17 @@ namespace CLI {
     }
 
     U0 __clear_input() {
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
         for (I32 i = 0; i < MSG_LENGTH; i++) msg[i] = 0
         cursorPosition = 0
+
+        for (I32 i = 0; i < MSG_LENGTH; i++) {
+            I32 x = MARGIN + i * (FONT_SCALE + FONT_SIZE)
+            I32 y = fbs[1] - MARGIN - FONT_SIZE
+        
+            Graphics.quad(x, y, FONT_SIZE, FONT_SIZE, 0, 0, 0)
+        }
     }
 
     U0 __append_msg() {
@@ -52,7 +61,13 @@ namespace CLI {
     }
 
     U0 __drawCursor(I32 position, I32 r, I32 g, I32 b) {
-        Graphics.quad(MARGIN + position * (FONT_SIZE + FONT_SCALE), MARGIN + FONT_SIZE, FONT_SIZE, FONT_SCALE, r, g, b)
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+            
+        I32 x = MARGIN + position * (FONT_SIZE + FONT_SCALE)
+        I32 y = fbs[1] - MARGIN
+        
+        Graphics.quad(x, y, FONT_SIZE, FONT_SCALE, r, g, b)
     }
 
     U0 __cleanCursor() {
@@ -62,13 +77,19 @@ namespace CLI {
     }
 
     U0 __drawInput() {
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        
         for (I32 i = 0; i < __msg_length()+1 && MSG_LENGTH; i++) {
+            I32 x = MARGIN + i * (FONT_SCALE + FONT_SIZE)
+            I32 y = fbs[1] - MARGIN - FONT_SIZE
+        
             if (!msg[i]) 
-                Graphics.quad(MARGIN + i * (FONT_SCALE + FONT_SIZE), MARGIN, FONT_SIZE, FONT_SIZE, 0, 0, 0)
+                Graphics.quad(x, y, FONT_SIZE, FONT_SIZE, 0, 0, 0)
             else {
                 U8 buff[25] = { 0 }
                 Font.getChar(buff, msg[i])
-                Graphics.font(buff, MARGIN + i * (FONT_SCALE + FONT_SIZE), MARGIN, FONT_SCALE)
+                Graphics.font(buff, x, y, FONT_SCALE)
             }
         }
     }
