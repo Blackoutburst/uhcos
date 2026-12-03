@@ -20,7 +20,10 @@ namespace Graphics {
 
     U0 __draw(I32 x, I32 y, U8 r, U8 g, U8 b) {
         volatile U32* fb_ptr = (volatile U32*)(fb->address);
-        fb_ptr[y * (fb->pitch / 4) + x] = __pixel(r, g, b)
+        I32 addr = y * (fb->pitch / 4) + x
+
+        if (addr >= 0 && addr < fb->width * fb->height)
+            fb_ptr[y * (fb->pitch / 4) + x] = __pixel(r, g, b)
     }
 
     U0 quad(I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b) {
