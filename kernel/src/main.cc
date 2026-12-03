@@ -8,6 +8,7 @@ template<typename T> inline const char* uhc_tostring(const T&) { return "[object
 #include <limine.h>
 #include <font.hh>
 #include <keyboard.hh>
+#include <clock.hh>
 
 namespace {
 
@@ -140,6 +141,10 @@ extern "C" void kmain() {
             hcf();
         };
 
+        Clock::init();
+        unsigned long long now = Clock::ms();
+        unsigned char visible = 1;
+
         for(;;) {
             unsigned char key = Keyboard::poll();
             unsigned char letter = Keyboard::getChar(key);
@@ -149,6 +154,16 @@ extern "C" void kmain() {
                 Font::getChar(letter, buff);
                 drawChar(framebuffer, buff, 10, 10, scale);
             };
+
+            if (Clock::ms() - now >= 500) {
+                now = Clock::ms();
+                visible = !visible;
+
+                quad(framebuffer, 100, 100, 100, 100, 255 * visible, 255 * visible, 255 * visible);
+            };
+            
+            
+            
         };
         
     };

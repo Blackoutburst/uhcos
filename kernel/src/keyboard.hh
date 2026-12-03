@@ -3,6 +3,8 @@
 template<typename T> inline const char* uhc_tostring(const T&) { return "[object]"; }
 #endif
 #line 1 "src/keyboard.uhh"
+#pragma once
+
 namespace Keyboard {
     #define KEY_ESCAPE        0x01
     #define KEY_1             0x02
@@ -148,7 +150,6 @@ namespace Keyboard {
         };
     };
 
-    unsigned char inByte(unsigned short port);
     unsigned char poll();
     unsigned char getChar(unsigned char code);
     unsigned char isKeyPressed(unsigned char code);

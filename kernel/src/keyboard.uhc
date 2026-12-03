@@ -1,4 +1,5 @@
 #include <keyboard.uhh>
+#include <ioport.uhh>
 
 namespace Keyboard {
     static const U8 keymap[128] = {
@@ -39,16 +40,10 @@ namespace Keyboard {
         return { 0 } 
     }
 
-    U8 inByte(U16 port) {
-        U8 v
-        asm volatile ("inb %1, %0" : "=a"(v) : "Nd"(port))
-        return v
-    }
-
     U8 poll() {
         __update()
     
-        if (inByte(0x64) & 1) return inByte(0x60)
+        if (IOPort.in(0x64) & 1) return IOPort.in(0x60)
         return 0
     }
 

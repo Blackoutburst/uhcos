@@ -3,6 +3,7 @@
 #include <limine.h>
 #include <font.uhh>
 #include <keyboard.uhh>
+#include <clock.uhh>
 
 namespace {
 
@@ -135,6 +136,10 @@ extern "C" U0 kmain() {
             hcf()
         }
 
+        Clock.init()
+        U64 now = Clock.ms()
+        U8 visible = 1
+
         for(;;) {
             U8 key = Keyboard.poll()
             U8 letter = Keyboard.getChar(key)
@@ -144,6 +149,16 @@ extern "C" U0 kmain() {
                 Font.getChar(letter, buff)
                 drawChar(framebuffer, buff, 10, 10, scale)
             }
+
+            if (Clock.ms() - now >= 500) {
+                now = Clock.ms()
+                visible = !visible
+
+                quad(framebuffer, 100, 100, 100, 100, 255 * visible, 255 * visible, 255 * visible)
+            }
+            
+            
+            
         }
         
     }

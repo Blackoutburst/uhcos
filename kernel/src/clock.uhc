@@ -1,0 +1,43 @@
+#include <clock.uhh>
+#include <ioport.uhh>
+
+namespace Clock {
+    U64 tsc_per_ms = 0
+
+    U0 init() {
+        U64 best = ~(U64)0
+        for (I32 i = 0; i < 3; i++) {
+            U64 r = __calibrate(50)
+            if (r < best) best = r
+        }
+        tsc_per_ms = best
+    }
+
+    U64 ms() {
+        return __rdtsc() / tsc_per_ms
+    }
+
+    U64 __rdtsc() {
+        U32 lo, hi
+        asm volatile ("rdtsc" : "=a"(lo), "=d"(hi))
+        return ((U64)hi << 32) | lo
+    }
+
+    U64 __calibrate(U32 ms) {
+        U16 count = (U16)(PIT_HZ * ms / 1000)
+
+        U8 ctrl = IOPort.in(0x61)
+        IOPort.out(0x61, (ctrl & ~0x02) | 0x01)
+
+        IOPort.out(0x43, 0xB0)
+        IOPort.out(0x42, count & 0xFF)
+        IOPort.out(0x42, count >> 8)
+
+        U64 start = __rdtsc()
+        while ((IOPort.in(0x61) & 0x20) == 0) {}
+        U64 end = __rdtsc()
+
+        return (end - start) / ms
+    }
+
+}

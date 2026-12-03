@@ -1,3 +1,5 @@
+#pragma once
+
 namespace Keyboard {
     #define KEY_ESCAPE        0x01
     #define KEY_1             0x02
@@ -143,7 +145,6 @@ namespace Keyboard {
         }
     }
 
-    U8 inByte(U16 port)
     U8 poll()
     U8 getChar(U8 code)
     U8 isKeyPressed(U8 code)

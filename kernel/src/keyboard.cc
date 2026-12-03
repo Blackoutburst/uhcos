@@ -4,6 +4,7 @@ template<typename T> inline const char* uhc_tostring(const T&) { return "[object
 #endif
 #line 1 "src/keyboard.uhc"
 #include <keyboard.hh>
+#include <ioport.hh>
 
 namespace Keyboard {
     static const unsigned char keymap[128] = {
@@ -44,16 +45,10 @@ namespace Keyboard {
         return { 0 }; 
     };
 
-    unsigned char inByte(unsigned short port) {
-        unsigned char v;
-        asm volatile ("inb %1, %0" : "=a"(v) : "Nd"(port));
-        return v;
-    };
-
     unsigned char poll() {
         __update();
     
-        if (inByte(0x64) & 1) return inByte(0x60);
+        if (IOPort::in(0x64) & 1) return IOPort::in(0x60);
         return 0;
     };
 

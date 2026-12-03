@@ -1,0 +1,13 @@
+#include <ioport.uhh>
+
+namespace IOPort {
+    U8 in(U16 port) {
+        U8 v
+        asm volatile ("inb %1, %0" : "=a"(v) : "Nd"(port))
+        return v
+    }
+    
+    U0 out(U16 port, U8 val) {
+        asm volatile ("outb %0, %1" : : "a"(val), "Nd"(port))
+    }
+}
