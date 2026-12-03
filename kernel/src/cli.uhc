@@ -24,6 +24,12 @@ namespace CLI {
                 history[count][length] = 0
             }
         }
+
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        I32 y = fbs[1] - MARGIN - FONT_SIZE * 2
+
+        Graphics.quad(0, y, fbs[0], 1, 255, 255, 255)
     }
 
     U0 __clear_input() {
