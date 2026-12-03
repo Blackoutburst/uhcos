@@ -1,0 +1,12 @@
+#pragma once
+
+#include <limine.h>
+
+namespace Graphics {
+    U0 __init(limine_framebuffer* framebuffer)
+    I32 __channel(U8 value, U8 mask_size, U8 mask_shift)
+    U32 __pixel(U8 red, U8 green, U8 blue)
+    U0 __draw(I32 x, I32 y, U8 r, U8 g, U8 b)
+    U0 quad(I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b)
+    U0 font(U8 buff[], I32 x, I32 y, I32 scale)
+}

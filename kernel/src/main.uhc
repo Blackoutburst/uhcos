@@ -1,9 +1,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limine.h>
-#include <font.uhh>
-#include <keyboard.uhh>
+#include <kernel.uhh>
 #include <clock.uhh>
+#include <graphics.uhh>
 
 namespace {
 
@@ -80,39 +80,6 @@ extern U0 (*__init_array_end[])()
 extern U0 (*__ctors_start[])()
 extern U0 (*__ctors_end[])()
 
-namespace {
-
-    I32 fb_channel(U8 value, U8 mask_size, U8 mask_shift) {
-        U64 max = ((U64)1 << mask_size) - 1
-        return (U32)((value * max / 255) << mask_shift)
-    }
-
-    U32 fb_pixel(limine_framebuffer* fb, U8 red, U8 green, U8 blue) {
-        return fb_channel(red, fb->red_mask_size, fb->red_mask_shift)
-            | fb_channel(green, fb->green_mask_size, fb->green_mask_shift)
-            | fb_channel(blue, fb->blue_mask_size, fb->blue_mask_shift)
-    }
-
-    U0 quad(limine_framebuffer* fb, I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b) {
-        volatile U32* fb_ptr = (volatile U32*)(fb->address);
-        
-        for (I32 oy = y; oy < y + h && oy < (I32)fb->height; oy++) {
-            for (I32 ox = x; ox < x + w && ox < (I32)fb->width; ox++) {
-                fb_ptr[oy * (fb->pitch / 4) + ox] = fb_pixel(fb, r, g, b)
-            }
-        }
-    }
-
-    U0 drawChar(limine_framebuffer* fb, U8 buff[], I32 x, I32 y, I32 scale) {
-        for (I32 i = 0; i < 25; i++) {
-            I32 xo = (i % 5 * scale)
-            I32 yo = (i / 5 * scale)
-            buff[i] ? quad(fb, x + xo, y + yo, scale, scale, 255, 255, 255) : quad(fb, x + xo, y + yo, scale, scale, 0, 0, 0)
-        }
-    }
-
-}
-
 extern "C" U0 kmain() {
     if (LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision) == false) {
         hcf()
@@ -130,37 +97,16 @@ extern "C" U0 kmain() {
     }
 
     for (size_t i = 0; i < framebuffer_request.response->framebuffer_count; i++) {
-        limine_framebuffer *framebuffer = framebuffer_request.response->framebuffers[i]
+        limine_framebuffer* framebuffer = framebuffer_request.response->framebuffers[i]
 
         if (framebuffer->memory_model != LIMINE_FRAMEBUFFER_RGB || framebuffer->bpp != 32) {
             hcf()
         }
 
-        Clock.init()
-        U64 now = Clock.ms()
-        U8 visible = 1
+        Clock.__init()
+        Graphics.__init(framebuffer)
 
-        for(;;) {
-            U8 key = Keyboard.poll()
-            U8 letter = Keyboard.getChar(key)
-            if (letter) {
-                I32 scale = 10
-                U8 buff[25] = { 0 }
-                Font.getChar(letter, buff)
-                drawChar(framebuffer, buff, 10, 10, scale)
-            }
-
-            if (Clock.ms() - now >= 500) {
-                now = Clock.ms()
-                visible = !visible
-
-                quad(framebuffer, 100, 100, 100, 100, 255 * visible, 255 * visible, 255 * visible)
-            }
-            
-            
-            
-        }
-        
+        main()
     }
     hcf()
 }

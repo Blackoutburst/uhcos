@@ -6,5 +6,5 @@
 *.iso
 *.hdd
 .DS_Store
-.cc
-.hh
+*.cc
+*.hh

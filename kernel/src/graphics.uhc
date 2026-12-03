@@ -1,0 +1,41 @@
+#include <graphics.uhh>
+
+namespace Graphics {
+    static limine_framebuffer* fb
+
+    U0 __init(limine_framebuffer* framebuffer) {
+        fb = framebuffer
+    }
+
+    I32 __channel(U8 value, U8 mask_size, U8 mask_shift) {
+        U64 max = ((U64)1 << mask_size) - 1
+        return (U32)((value * max / 255) << mask_shift)
+    }
+
+    U32 __pixel(U8 red, U8 green, U8 blue) {
+        return __channel(red, fb->red_mask_size, fb->red_mask_shift)
+            | __channel(green, fb->green_mask_size, fb->green_mask_shift)
+            | __channel(blue, fb->blue_mask_size, fb->blue_mask_shift)
+    }
+
+    U0 __draw(I32 x, I32 y, U8 r, U8 g, U8 b) {
+        volatile U32* fb_ptr = (volatile U32*)(fb->address);
+        fb_ptr[y * (fb->pitch / 4) + x] = __pixel(r, g, b)
+    }
+
+    U0 quad(I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b) {
+        for (I32 yo = y; yo < y + h && yo < (I32)fb->height; yo++) {
+            for (I32 xo = x; xo < x + w && xo < (I32)fb->width; xo++) {
+                __draw(xo, yo, r, g, b)
+            }
+        }
+    }
+
+    U0 font(U8 buff[], I32 x, I32 y, I32 scale) {
+        for (I32 i = 0; i < 25; i++) {
+            I32 xo = (i % 5 * scale)
+            I32 yo = (i / 5 * scale)
+            buff[i] ? quad(x + xo, y + yo, scale, scale, 255, 255, 255) : quad(x + xo, y + yo, scale, scale, 0, 0, 0)
+        }
+    }
+}

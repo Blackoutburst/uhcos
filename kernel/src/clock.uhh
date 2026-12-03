@@ -4,9 +4,9 @@ namespace Clock {
 
     #define PIT_HZ 1193182
 
-    U0 init()
     U64 ms()
     
+    U0 __init()
     U64 __rdtsc()
     U64 __calibrate(U32 ms)
 }

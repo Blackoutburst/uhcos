@@ -1,0 +1,31 @@
+#include <font.uhh>
+#include <keyboard.uhh>
+#include <clock.uhh>
+#include <graphics.uhh>
+
+
+I32 main() {
+    U64 now = Clock.ms()
+    U8 visible = 1
+
+    for(;;) {
+        U8 key = Keyboard.poll()
+        U8 letter = Keyboard.getChar(key)
+        if (letter) {
+            I32 scale = 10
+            U8 buff[25] = { 0 }
+            Font.getChar(letter, buff)
+            Graphics.font(buff, 10, 10, scale)
+        }
+
+        if (Clock.ms() - now >= 500) {
+            now = Clock.ms()
+            visible = !visible
+            U8 c = 255 * visible
+
+            Graphics.quad(100, 100, 100, 100, c, c, c)
+        }
+    }
+
+    return 0
+}

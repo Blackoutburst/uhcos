@@ -2,16 +2,8 @@
 #include <ioport.uhh>
 
 namespace Clock {
-    U64 tsc_per_ms = 0
+    static U64 tsc_per_ms = 0
 
-    U0 init() {
-        U64 best = ~(U64)0
-        for (I32 i = 0; i < 3; i++) {
-            U64 r = __calibrate(50)
-            if (r < best) best = r
-        }
-        tsc_per_ms = best
-    }
 
     U64 ms() {
         return __rdtsc() / tsc_per_ms
@@ -21,6 +13,15 @@ namespace Clock {
         U32 lo, hi
         asm volatile ("rdtsc" : "=a"(lo), "=d"(hi))
         return ((U64)hi << 32) | lo
+    }
+
+    U0 __init() {
+        U64 best = ~(U64)0
+        for (I32 i = 0; i < 3; i++) {
+            U64 r = __calibrate(50)
+            if (r < best) best = r
+        }
+        tsc_per_ms = best
     }
 
     U64 __calibrate(U32 ms) {
