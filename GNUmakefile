@@ -16,11 +16,11 @@ ifeq ($(ARCH),x86_64)
     # Uncomment this line and comment out/remove the xHCI/USB keyboard/mouse
     # block below if the kernel does not support xHCI/USB and wants legacy
     # PS/2 keyboard and mouse instead.
-    #QEMU_DEVICES :=
-    QEMU_DEVICES := \
-        -device qemu-xhci \
-        -device usb-kbd \
-        -device usb-mouse
+    QEMU_DEVICES :=
+    #QEMU_DEVICES := \
+    #    -device qemu-xhci \
+    #    -device usb-kbd \
+    #    -device usb-mouse
     QEMU_CPU :=
 else
     QEMU_MACHINE := -M virt
