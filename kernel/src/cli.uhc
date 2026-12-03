@@ -62,7 +62,7 @@ namespace CLI {
     }
 
     U0 __drawInput() {
-        for (I32 i = 0; i < MSG_LENGTH; i++) {
+        for (I32 i = 0; i < __msg_length()+1 && MSG_LENGTH; i++) {
             if (!msg[i]) 
                 Graphics.quad(MARGIN + i * (FONT_SCALE + FONT_SIZE), MARGIN, FONT_SIZE, FONT_SIZE, 0, 0, 0)
             else {
