@@ -40,6 +40,7 @@ namespace CLI {
 
         for (I32 i = 0; i < MSG_LENGTH; i++) {
             I32 x = MARGIN + i * (FONT_SCALE + FONT_SIZE)
+            if (x >= (I32)fbs[0]) continue
             I32 y = fbs[1] - MARGIN - FONT_SIZE
         
             Graphics.quad(x, y, FONT_SIZE, FONT_SIZE, 0, 0, 0)
@@ -47,14 +48,16 @@ namespace CLI {
     }
 
     U0 __append_msg() {
-        for (I32 i = HISTORY_SIZE-1; i > 1; i--) {
+        for (I32 i = HISTORY_SIZE-1; i > 0; i--) {
             for (I32 j = 0; j < MSG_LENGTH; j++) { 
                 history[i][j] = history[i-1][j]
             }
         }
         for (I32 i = 0; i < MSG_LENGTH; i++) { 
-            history[HISTORY_SIZE-1][i] = msg[i] 
+            history[0][i] = msg[i] 
         }
+
+        __draw_history()
     }
 
     I32 __msg_length() {
@@ -66,29 +69,53 @@ namespace CLI {
         return length
     }
 
-    U0 __drawCursor(I32 position, I32 r, I32 g, I32 b) {
+    U0 __draw_history() {
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        for (I32 i = 0; i < history[i][0]; i++) {
+            I32 y = fbs[1] - MARGIN - (FONT_SIZE + FONT_SCALE) * 2 * (i + 2)
+            if (y < 0) continue
+
+            for (I32 j = 0; j < MSG_LENGTH; j++) {
+                I32 x = MARGIN + j * (FONT_SCALE + FONT_SIZE)
+                if (x >= (I32)fbs[0]) continue
+                
+                Graphics.quad(x, y, FONT_SIZE, FONT_SIZE, 0, 0, 0)
+                if (history[i][j]) {
+                    U8 buff[25] = { 0 }
+                    Font.getChar(buff, history[i][j])
+                    Graphics.font(buff, x, y, FONT_SCALE)
+                }
+            }
+        }
+    }
+
+    U0 __draw_cursor(I32 position, I32 r, I32 g, I32 b) {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
             
         I32 x = MARGIN + position * (FONT_SIZE + FONT_SCALE)
         I32 y = fbs[1] - MARGIN
+        if (x >= (I32)fbs[0]) return
+        
         
         Graphics.quad(x, y, FONT_SIZE, FONT_SCALE, r, g, b)
     }
 
-    U0 __cleanCursor() {
-        if (previousCursorPosition != cursorPosition) __drawCursor(previousCursorPosition, 0,0,0)
+    U0 __clean_cursor() {
+        if (previousCursorPosition != cursorPosition) __draw_cursor(previousCursorPosition, 0,0,0)
     
         previousCursorPosition = cursorPosition
     }
 
-    U0 __drawInput() {
+    U0 __draw_input() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
         
         for (I32 i = 0; i < __msg_length()+1 && MSG_LENGTH; i++) {
             I32 x = MARGIN + i * (FONT_SCALE + FONT_SIZE)
             I32 y = fbs[1] - MARGIN - FONT_SIZE
+            if (x >= (I32)fbs[0]) continue
         
             if (!msg[i]) 
                 Graphics.quad(x, y, FONT_SIZE, FONT_SIZE, 0, 0, 0)
@@ -136,15 +163,15 @@ namespace CLI {
                     msg[i] = msg[i+1]
                 }
             }
-            __cleanCursor()
-            __drawInput()
+            __clean_cursor()
+            __draw_input()
         }
     }
 
     U0 render() {
         if ((((Clock.ms() - lastKeyTime) / (BLINK_SPEED/2)) % 2) == 0) {
             U8 c = 255 * (1-(((Clock.ms() - lastKeyTime) / BLINK_SPEED) % 2))
-            __drawCursor(cursorPosition, c, c, c)
+            __draw_cursor(cursorPosition, c, c, c)
         }
     }
 }
