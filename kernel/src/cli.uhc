@@ -14,7 +14,9 @@ namespace CLI {
 
     static U8 history[HISTORY_SIZE][MSG_LENGTH] = {{ 0 }}
     static U8 msg[MSG_LENGTH] = { 0 }
+    static U8 draft[MSG_LENGTH] = { 0 }
     static I32 cursorPosition = 0
+    static I32 historyPosition = -1
     static I32 previousCursorPosition = 0
     static U64 lastKeyTime = 0
 
@@ -58,6 +60,13 @@ namespace CLI {
         }
 
         __draw_history()
+        historyPosition = -1
+    }
+
+    U0 __load_input(const U8 src[]) {
+        __clear_input()
+        for (I32 i = 0; i < MSG_LENGTH && src[i]; i++) msg[i] = src[i]
+        cursorPosition = __msg_length()
     }
 
     I32 __msg_length() {
@@ -72,7 +81,7 @@ namespace CLI {
     U0 __draw_history() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
-        for (I32 i = 0; i < history[i][0]; i++) {
+        for (I32 i = 0; history[i][0]; i++) {
             I32 y = fbs[1] - MARGIN - (FONT_SIZE + FONT_SCALE) * 2 * (i + 2)
             if (y < 0) continue
 
@@ -112,7 +121,7 @@ namespace CLI {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
         
-        for (I32 i = 0; i < __msg_length()+1 && MSG_LENGTH; i++) {
+        for (I32 i = 0; i < __msg_length()+1 && i < MSG_LENGTH; i++) {
             I32 x = MARGIN + i * (FONT_SCALE + FONT_SIZE)
             I32 y = fbs[1] - MARGIN - FONT_SIZE
             if (x >= (I32)fbs[0]) continue
@@ -145,6 +154,19 @@ namespace CLI {
                     __clear_input()
                 }
                 
+            }
+
+            if (e.code == KEY_UP && historyPosition + 1 < HISTORY_SIZE && history[historyPosition + 1][0]) {
+                if (historyPosition == -1) {
+                    for (I32 i = 0; i < MSG_LENGTH; i++) draft[i] = msg[i]
+                }
+                historyPosition++
+                __load_input(history[historyPosition])
+            }
+
+            if (e.code == KEY_DOWN && historyPosition >= 0) {
+                historyPosition--
+                __load_input(historyPosition == -1 ? draft : history[historyPosition])
             }
 
             if (e.symbol >= 32 && e.symbol <= 126 && __msg_length() < MSG_LENGTH) {
