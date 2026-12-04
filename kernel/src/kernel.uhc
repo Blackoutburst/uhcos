@@ -14,8 +14,9 @@ I32 main() {
 
             U8 buff[12] = { 0 }
             Utils.itoa(buff, Clock.ms())
-            U8 clockBuffer[19] = { 'C', 'l', 'o', 'c', 'k', ':', ' ' }
-            for (I32 i = 7; i < 19; i++) clockBuffer[i] = buff[i-7]
+            U8 clockBuffer[20] = { 'C', 'l', 'o', 'c', 'k', ':', ' ' }
+            for (I32 i = 7; i < 20; i++) clockBuffer[i] = buff[i-7]
+            clockBuffer[19] = 0
             
             Utils.print(clockBuffer)
         }

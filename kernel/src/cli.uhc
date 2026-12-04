@@ -55,7 +55,7 @@ namespace CLI {
                 history[i][j] = history[i-1][j]
             }
         }
-        for (I32 i = 0; i < buff[i]; i++) { 
+        for (I32 i = 0; buff[i]; i++) { 
             history[0][i] = buff[i] 
         }
 
@@ -81,7 +81,7 @@ namespace CLI {
     U0 __draw_history() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
-        for (I32 i = 0; history[i][0]; i++) {
+        for (I32 i = 0; history[i][0] && i < HISTORY_SIZE; i++) {
             I32 y = fbs[1] - MARGIN - (FONT_SIZE + FONT_SCALE) * 2 * (i + 2)
             if (y < 0) continue
 

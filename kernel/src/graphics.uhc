@@ -18,19 +18,20 @@ namespace Graphics {
             | __channel(blue, fb->blue_mask_size, fb->blue_mask_shift)
     }
 
-    U0 __draw(I32 x, I32 y, U8 r, U8 g, U8 b) {
-        volatile U32* fb_ptr = (volatile U32*)(fb->address);
-        I32 addr = y * (fb->pitch / 4) + x
-
-        if (addr >= 0 && addr < (I32)fb->width * (I32)fb->height)
-            fb_ptr[y * (fb->pitch / 4) + x] = __pixel(r, g, b)
-    }
-
     U0 quad(I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b) {
-        for (I32 yo = y; yo < y + h && yo < (I32)fb->height; yo++) {
-            for (I32 xo = x; xo < x + w && xo < (I32)fb->width; xo++) {
-                __draw(xo, yo, r, g, b)
-            }
+        I32 x0 = x < 0 ? 0 : x
+        I32 y0 = y < 0 ? 0 : y
+        I32 x1 = x + w > (I32)fb->width  ? (I32)fb->width  : x + w
+        I32 y1 = y + h > (I32)fb->height ? (I32)fb->height : y + h
+        if (x0 >= x1 || y0 >= y1) return
+
+        U32 color = __pixel(r, g, b)
+        I32 count = x1 - x0
+        U32* row = (U32*)((U8*)fb->address + y0 * fb->pitch) + x0
+
+        for (I32 yo = y0; yo < y1; yo++) {
+            for (I32 i = 0; i < count; i++) row[i] = color
+            row = (U32*)((U8*)row + fb->pitch)
         }
     }
 
