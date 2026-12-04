@@ -339,7 +339,7 @@ endif
 # in the next step).
 
 ifneq ($(BUILD_GOALS),)
-    override UHC_STATUS := $(shell unholyc src/ src/ -Isrc/ >&2; echo $$?)
+    override UHC_STATUS := $(shell unholyc src/ src/ -Isrc/ -ffreestanding >&2; echo $$?)
     ifneq ($(UHC_STATUS),0)
         $(error unholyc failed)
     endif
