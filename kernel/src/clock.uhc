@@ -6,6 +6,7 @@ namespace Clock {
 
 
     U64 ms() {
+        if (!tsc_per_ms) return tsc_per_ms
         return __rdtsc() / tsc_per_ms
     }
 
