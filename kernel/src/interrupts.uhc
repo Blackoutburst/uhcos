@@ -51,6 +51,7 @@ namespace Interrupts {
     }
 }
 
+__attribute__((target("general-regs-only")))
 extern "C" U0 interrupt_dispatch(Interrupts.Frame.It* frame) {
     if (frame->vector == 3) return
 

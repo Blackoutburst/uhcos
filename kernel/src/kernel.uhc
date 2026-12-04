@@ -1,5 +1,6 @@
 #include <keyboard.uhh>
 #include <cli.uhh>
+#include <utils.uhh>
 
 I32 main() {
     while(1) {
