@@ -1,0 +1,7 @@
+#pragma once
+#include <interrupts.uhh>
+
+namespace Panic {
+    [[noreturn]] U0 exception(Interrupts.Frame.It* frame)
+    [[noreturn]] U0 message(const char* msg)
+}

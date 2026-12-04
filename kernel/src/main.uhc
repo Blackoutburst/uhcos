@@ -1,8 +1,9 @@
 #include <limine.h>
-#include <kernel.uhh>
+#include <interrupts.uhh>
 #include <clock.uhh>
 #include <graphics.uhh>
 #include <cli.uhh>
+#include <kernel.uhh>
 
 namespace {
 
@@ -84,6 +85,8 @@ extern "C" U0 kmain() {
         hcf()
     }
 
+    Interrupts.__init()
+
     for (U0 (**ctor)() = __init_array_start; ctor < __init_array_end; ) {
         (*ctor++)()
     }
@@ -101,12 +104,14 @@ extern "C" U0 kmain() {
         if (framebuffer->memory_model != LIMINE_FRAMEBUFFER_RGB || framebuffer->bpp != 32) {
             hcf()
         }
-
+        
         Graphics.__init(framebuffer)
-        Clock.__init()
-        CLI.__init()
-
-        main()
     }
+
+    Clock.__init()
+    CLI.__init()
+
+    main()
+    
     hcf()
 }

@@ -1,0 +1,33 @@
+#pragma once
+
+namespace Interrupts {
+    namespace Frame {
+        self {
+            U64 r15 = 0
+            U64 r14 = 0
+            U64 r13 = 0
+            U64 r12 = 0
+            U64 r11 = 0
+            U64 r10 = 0
+            U64 r9 = 0
+            U64 r8 = 0
+            U64 rbp = 0
+            U64 rdi = 0
+            U64 rsi = 0
+            U64 rdx = 0
+            U64 rcx = 0
+            U64 rbx = 0
+            U64 rax = 0
+            U64 vector = 0
+            U64 error = 0
+            U64 rip = 0
+            U64 cs = 0
+            U64 rflags = 0
+            U64 rsp = 0
+            U64 ss = 0
+        }
+    }
+
+    U0 __init()
+    const char* __name(U64 vector)
+}

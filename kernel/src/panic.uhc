@@ -1,0 +1,83 @@
+#include <panic.uhh>
+#include <font.uhh>
+#include <graphics.uhh>
+
+namespace Panic {
+    static const I32 SCALE = 2
+    static const I32 CELL = 6 * SCALE
+    static const I32 LINE = 8 * SCALE
+    static const I32 MARGIN = 20
+
+    [[noreturn]] static U0 __halt() {
+        while(1) asm volatile ("cli; hlt")
+    }
+
+    static U0 __text(I32 col, I32 row, const char* s) {
+        for (I32 i = 0; s[i]; i++) {
+            U8 buff[25] = { 0 }
+            Font.getChar(buff, (U8)s[i])
+            Graphics.font(buff, MARGIN + (col + i) * CELL, MARGIN + row * LINE, SCALE)
+        }
+    }
+
+    static U0 __hex(U64 value, char out[19]) {
+        const char* digits = "0123456789ABCDEF"
+        out[0] = '0'
+        out[1] = 'x'
+        for (I32 i = 0; i < 16; i++) out[2 + i] = digits[(value >> ((15 - i) * 4)) & 0xF]
+        out[18] = 0
+    }
+
+    static U0 __field(I32 col, I32 row, const char* label, U64 value) {
+        char buf[19]
+        __hex(value, buf)
+        __text(col, row, label)
+        __text(col + 7, row, buf)
+    }
+
+    static U0 __clear() {
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        Graphics.quad(0, 0, fbs[0], fbs[1], 0, 0, 0)
+    }
+
+    U0 exception(Interrupts.Frame.It* f) {
+        U64 cr2
+        asm volatile ("mov %%cr2, %0" : "=r"(cr2))
+
+        __clear()
+        __text(0, 0, "KERNEL PANIC")
+        __text(0, 1, Interrupts.__name(f->vector))
+
+        __field(0, 3, "VECTOR", f->vector)
+        __field(0, 4, "ERROR", f->error)
+        __field(0, 5, "RIP", f->rip)
+        __field(0, 6, "CR2", cr2)
+        __field(0, 7, "RSP", f->rsp)
+        __field(0, 8, "RFLAGS", f->rflags)
+
+        __field(0, 10, "RAX", f->rax)
+        __field(30, 10, "R8", f->r8)
+        __field(0, 11, "RBX", f->rbx)
+        __field(30, 11, "R9", f->r9)
+        __field(0, 12, "RCX", f->rcx)
+        __field(30, 12, "R10", f->r10)
+        __field(0, 13, "RDX", f->rdx)
+        __field(30, 13, "R11", f->r11)
+        __field(0, 14, "RSI", f->rsi)
+        __field(30, 14, "R12", f->r12)
+        __field(0, 15, "RDI", f->rdi)
+        __field(30, 15, "R13", f->r13)
+        __field(0, 16, "RBP", f->rbp)
+        __field(30, 16, "R14", f->r14)
+        __field(30, 17, "R15", f->r15)
+        __halt()
+    }
+
+    U0 message(const char* msg) {
+        __clear()
+        __text(0, 0, "KERNEL PANIC")
+        __text(0, 1, msg)
+        __halt()
+    }
+}

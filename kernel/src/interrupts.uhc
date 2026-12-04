@@ -1,0 +1,58 @@
+#include <interrupts.uhh>
+#include <panic.uhh>
+
+extern "C" U64 isr_stub_table[]
+
+namespace Interrupts {
+    static U64 idt[256 * 2] __attribute__((aligned(16))) = { 0 }
+    static U16 idtr[5] = { 0 }
+
+    static const char* NAMES[32] = {
+        "DIVIDE ERROR", "DEBUG", "NMI", "BREAKPOINT",
+        "OVERFLOW", "BOUND RANGE", "INVALID OPCODE", "DEVICE NOT AVAILABLE",
+        "DOUBLE FAULT", "COPROCESSOR OVERRUN", "INVALID TSS", "SEGMENT NOT PRESENT",
+        "STACK SEGMENT FAULT", "GENERAL PROTECTION", "PAGE FAULT", "RESERVED",
+        "X87 FPU ERROR", "ALIGNMENT CHECK", "MACHINE CHECK", "SIMD ERROR",
+        "VIRTUALIZATION", "CONTROL PROTECTION", "RESERVED", "RESERVED",
+        "RESERVED", "RESERVED", "RESERVED", "RESERVED",
+        "HYPERVISOR INJECTION", "VMM COMMUNICATION", "SECURITY", "RESERVED"
+    }
+
+    const char* __name(U64 vector) {
+        return vector < 32 ? NAMES[vector] : "UNKNOWN"
+    }
+
+    static U16 __code_selector() {
+        U16 cs
+        asm volatile ("mov %%cs, %0" : "=r"(cs))
+        return cs
+    }
+
+    static U0 __set_gate(U8 vector, U64 handler, U16 selector) {
+        idt[vector * 2] = (handler & 0xFFFF)
+                        | ((U64)selector << 16)
+                        | ((U64)0x8E << 40)
+                        | (((handler >> 16) & 0xFFFF) << 48)
+        idt[vector * 2 + 1] = handler >> 32
+    }
+
+    U0 __init() {
+        U16 cs = __code_selector()
+        for (I32 i = 0; i < 32; i++) __set_gate(i, isr_stub_table[i], cs)
+
+        U64 base = (U64)idt
+        idtr[0] = sizeof(idt) - 1
+        idtr[1] = base & 0xFFFF
+        idtr[2] = (base >> 16) & 0xFFFF
+        idtr[3] = (base >> 32) & 0xFFFF
+        idtr[4] = (base >> 48) & 0xFFFF
+
+        asm volatile ("lidt %0" : : "m"(idtr))
+    }
+}
+
+extern "C" U0 interrupt_dispatch(Interrupts.Frame.It* frame) {
+    if (frame->vector == 3) return
+
+    Panic.exception(frame)
+}
