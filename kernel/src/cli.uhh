@@ -4,7 +4,7 @@ namespace CLI {
     U0 __init()
     U0 __clear_input()
     U0 __load_input(const U8 src[])
-    U0 __append_msg()
+    U0 __append_msg(U8* buff)
     I32 __msg_length()
     U0 __draw_cursor(I32 r, I32 g, I32 b)
     U0 __clean_cursor()

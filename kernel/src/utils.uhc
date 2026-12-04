@@ -1,0 +1,23 @@
+#include <utils.uhh>
+#include <cli.uhh>
+
+namespace Utils {
+    U0 itoa(U8* buff, I32 num) {
+        I32 index = 0
+        U8 tmp[12] = { 0 }
+        U8 negative = num < 0 ? 1 : 0
+        U32 uNum = negative ? 0u - (U32)num : (U32)num 
+        
+        while(uNum > 0) {
+            tmp[index++] = (U8)((uNum % 10u) + '0')
+            uNum /= 10u
+        }
+
+        if (negative) tmp[index++] = '-'
+        for (I32 i = 0; i < index; i++) buff[i] = tmp[index - 1 - i]
+    }
+
+    U0 print(U8* buff) {
+        CLI.__append_msg(buff)
+    }
+}

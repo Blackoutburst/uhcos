@@ -1,11 +1,24 @@
 #include <font.uhh>
 #include <keyboard.uhh>
 #include <cli.uhh>
-
+#include <clock.uhh>
+#include <utils.uhh>
 
 I32 main() {
+    I32 now = 0
     while(1) {
         Keyboard.__begin()
+
+        if (Clock.ms() - now > 1000) {
+            now = Clock.ms()
+
+            U8 buff[12] = { 0 }
+            Utils.itoa(buff, Clock.ms())
+            U8 clockBuffer[19] = { 'C', 'l', 'o', 'c', 'k', ':', ' ' }
+            for (I32 i = 7; i < 19; i++) clockBuffer[i] = buff[i-7]
+            
+            Utils.print(clockBuffer)
+        }
 
         CLI.update()
         CLI.render()

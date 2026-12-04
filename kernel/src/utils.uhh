@@ -1,0 +1,6 @@
+#pragma once
+
+namespace Utils {
+    U0 itoa(U8* buff, I32 num)
+    U0 print(U8* buff)
+}

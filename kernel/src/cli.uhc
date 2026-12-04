@@ -49,14 +49,14 @@ namespace CLI {
         }
     }
 
-    U0 __append_msg() {
+    U0 __append_msg(U8* buff) {
         for (I32 i = HISTORY_SIZE-1; i > 0; i--) {
             for (I32 j = 0; j < MSG_LENGTH; j++) { 
                 history[i][j] = history[i-1][j]
             }
         }
-        for (I32 i = 0; i < MSG_LENGTH; i++) { 
-            history[0][i] = msg[i] 
+        for (I32 i = 0; i < buff[i]; i++) { 
+            history[0][i] = buff[i] 
         }
 
         __draw_history()
@@ -150,7 +150,7 @@ namespace CLI {
 
             if (e.code == KEY_ENTER) {
                 if (msg[0]) {
-                    __append_msg()
+                    __append_msg(msg)
                     __clear_input()
                 }
                 
