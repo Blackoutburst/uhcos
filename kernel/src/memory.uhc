@@ -2,6 +2,86 @@
 #include <cstdint>
 #include <memory.uhh>
 
+ #define HEAP_ALIGN 16
+
+static Heap.Block.It* head = nullptr
+
+namespace Heap {
+
+    U0 __init(U8* start, U64 length) {
+        head = (Heap.Block.It*)start
+        head->size = length - sizeof(Heap.Block.It)
+        head->used = 0
+        head->next = nullptr
+        head->prev = nullptr
+    }
+
+    U64 getUsed() {
+        U64 total = 0
+        for (Heap.Block.It* b = head; b != nullptr; b = b->next) {
+            if (b->used) total += b->size
+        }
+        return total
+    }
+
+    U64 getFree() {
+        U64 total = 0
+        for (Heap.Block.It* b = head; b != nullptr; b = b->next) {
+            if (!b->used) total += b->size
+        }
+        return total
+    }
+
+    U64 getSize() {
+        return getUsed() + getFree()
+    }
+
+}
+
+U0* malloc(U64 size) {
+    if (size == 0) return nullptr
+    size = (size + HEAP_ALIGN - 1) & ~(U64)(HEAP_ALIGN - 1)
+
+    for (Heap.Block.It* b = head; b != nullptr; b = b->next) {
+        if (b->used || b->size < size) continue
+
+        if (b->size >= size + sizeof(Heap.Block.It) + HEAP_ALIGN) {
+            Heap.Block.It* rest = (Heap.Block.It*)((U8*)b + sizeof(Heap.Block.It) + size)
+            rest->size = b->size - size - sizeof(Heap.Block.It)
+            rest->used = 0
+            rest->next = b->next
+            rest->prev = b
+            if (b->next) b->next->prev = rest
+            b->next = rest
+            b->size = size
+        }
+
+        b->used = 1
+        return (U0*)((U8*)b + sizeof(Heap.Block.It))
+    }
+
+    return nullptr
+}
+
+U0 free(U0* ptr) {
+    if (ptr == nullptr) return
+
+    Heap.Block.It* b = (Heap.Block.It*)((U8*)ptr - sizeof(Heap.Block.It))
+    b->used = 0
+
+    if (b->next && !b->next->used) {
+        b->size += sizeof(Heap.Block.It) + b->next->size
+        b->next = b->next->next
+        if (b->next) b->next->prev = b
+    }
+
+    if (b->prev && !b->prev->used) {
+        b->prev->size += sizeof(Heap.Block.It) + b->size
+        b->prev->next = b->next
+        if (b->next) b->next->prev = b->prev
+    }
+}
+
 // GCC and Clang reserve the right to generate calls to the following 4
 // C-linkage functions even if they are not directly called. They must be
 // implemented as the C specification mandates. DO NOT remove or rename these

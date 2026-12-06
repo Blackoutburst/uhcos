@@ -1,9 +1,28 @@
 #include <limine.h>
+#include <memory.uhh>
 #include <interrupts.uhh>
 #include <clock.uhh>
 #include <graphics.uhh>
 #include <cli.uhh>
 #include <kernel.uhh>
+
+namespace {
+
+    __attribute__((used, section(".limine_requests")))
+    volatile limine_memmap_request memmap_request = {
+        .id = LIMINE_MEMMAP_REQUEST_ID,
+        .revision = 0,
+        .response = nullptr
+    }
+
+    __attribute__((used, section(".limine_requests")))
+    volatile limine_hhdm_request hhdm_request = {
+        .id = LIMINE_HHDM_REQUEST_ID,
+        .revision = 0,
+        .response = nullptr
+    }
+
+}
 
 namespace {
 
@@ -94,6 +113,26 @@ extern "C" U0 kmain() {
         (*--ctor)()
     }
 
+    if (memmap_request.response == nullptr || hhdm_request.response == nullptr) {
+        hcf()
+    }
+
+    U64 hhdm = hhdm_request.response->offset
+
+    limine_memmap_entry* mmap = nullptr
+    for (U64 i = 0; i < memmap_request.response->entry_count; i++) {
+        limine_memmap_entry* entry = memmap_request.response->entries[i]
+
+        if (entry->type != LIMINE_MEMMAP_USABLE) {
+            continue
+        }
+
+        if (mmap == nullptr) mmap = entry
+        if (mmap->length < entry->length) mmap = entry
+    }
+
+    Heap.__init((U8*)(mmap->base + hhdm), mmap->length)
+
     if (framebuffer_request.response == nullptr|| framebuffer_request.response->framebuffer_count < 1) {
         hcf()
     }
@@ -109,7 +148,6 @@ extern "C" U0 kmain() {
     }
 
     Clock.__init()
-    CLI.__init()
 
     main()
     

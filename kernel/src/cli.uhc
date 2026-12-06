@@ -8,7 +8,7 @@ namespace CLI {
     static const I32 HISTORY_SIZE = 1000 
     static const I32 MSG_LENGTH = 1024
     static const I32 BLINK_SPEED = 500
-    static const I32 FONT_SCALE = 5
+    static const I32 FONT_SCALE = 2
     static const I32 FONT_SIZE = 5 * FONT_SCALE
     static const I32 MARGIN = 20
 
@@ -51,12 +51,17 @@ namespace CLI {
 
     U0 __append_msg(U8* buff) {
         for (I32 i = HISTORY_SIZE-1; i > 0; i--) {
-            for (I32 j = 0; j < MSG_LENGTH; j++) { 
+            for (I32 j = 0; j < MSG_LENGTH; j++) {
                 history[i][j] = history[i-1][j]
             }
         }
-        for (I32 i = 0; buff[i]; i++) { 
-            history[0][i] = buff[i] 
+
+        I32 i = 0
+        for (; i < MSG_LENGTH && buff[i]; i++) {
+            history[0][i] = buff[i]
+        }
+        for (; i < MSG_LENGTH; i++) {
+            history[0][i] = 0
         }
 
         __draw_history()
@@ -81,7 +86,7 @@ namespace CLI {
     U0 __draw_history() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
-        for (I32 i = 0; history[i][0] && i < HISTORY_SIZE; i++) {
+        for (I32 i = 0; i < HISTORY_SIZE; i++) {
             I32 y = fbs[1] - MARGIN - (FONT_SIZE + FONT_SCALE) * 2 * (i + 2)
             if (y < 0) continue
 

@@ -1,8 +1,26 @@
 #include <keyboard.uhh>
 #include <cli.uhh>
 #include <utils.uhh>
+#include <memory.uhh>
+#include <graphics.uhh>
+
+#include <logo_bmp.uhh>
 
 I32 main() {
+
+    U32 w = 0
+    U32 h = 0
+    U32* pixels = Graphics.loadImage(logo_bmp, &w, &h)
+
+    U64 fbs[2] = { 0 }
+    Graphics.framebufferSize(fbs)
+
+    Graphics.drawImage(pixels, (fbs[0] / 2) - (w/2), (fbs[1] / 2) - (h/2), w, h)
+
+    free(pixels)
+
+    CLI.__init()
+
     while(1) {
         Keyboard.__begin()
 

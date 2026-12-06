@@ -2,6 +2,26 @@
 
 #include <cstddef>
 
+#pragma once
+
+namespace Heap {
+    namespace Block {
+        self {
+            U64 size = 0
+            U64 used = 0
+            Block* next = nullptr
+            Block* prev = nullptr
+        }
+    }
+
+    U0 __init(U8* start, U64 length)
+    U64 getSize()
+    U64 getUsed()
+    U64 getFree()}
+
+U0* malloc(U64 size)
+U0 free(U0* ptr)
+
 extern "C" {
 
 U0* memcpy(U0* __restrict dest, const U0* __restrict src, size_t n)

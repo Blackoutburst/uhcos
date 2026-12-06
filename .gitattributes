@@ -3,3 +3,5 @@
 *.uhh linguist-language=HolyC
 *.uhc linguist-detectable=true
 *.uhh linguist-detectable=true
+
+* text=auto eol=lf

@@ -1,4 +1,5 @@
 #include <graphics.uhh>
+#include <memory.uhh>
 
 namespace Graphics {
     static limine_framebuffer* fb
@@ -16,6 +17,65 @@ namespace Graphics {
         return __channel(red, fb->red_mask_size, fb->red_mask_shift)
             | __channel(green, fb->green_mask_size, fb->green_mask_shift)
             | __channel(blue, fb->blue_mask_size, fb->blue_mask_shift)
+    }
+
+    U32 __read32(const U8* p) {
+        return (U32)p[0] | ((U32)p[1] << 8) | ((U32)p[2] << 16) | ((U32)p[3] << 24)
+    }
+
+    U32* loadImage(const U8* data, U32* outWidth, U32* outHeight) {
+        if (data[0] != 0x42 || data[1] != 0x4d) return nullptr
+
+        U32 offset = __read32(data + 10)
+        I32 width = (I32)__read32(data + 18)
+        I32 height = (I32)__read32(data + 22)
+        U32 bpp = data[28] | (data[29] << 8)
+        U32 compression = __read32(data + 30)
+
+        if (compression != 0 && !(compression == 3 && bpp == 32)) return nullptr
+        if (bpp != 24 && bpp != 32) return nullptr
+        if (width <= 0 || height == 0) return nullptr
+
+        U8 topDown = height < 0
+        if (topDown) height = -height
+
+        U32 bytesPerPixel = bpp / 8
+        U32 rowSize = (width * bytesPerPixel + 3) & ~3u
+
+        U32* pixels = (U32*)malloc((U64)width * height * sizeof(U32))
+        if (pixels == nullptr) return nullptr
+
+        for (I32 y = 0; y < height; y++) {
+            I32 srcRow = topDown ? y : height - 1 - y
+            const U8* row = data + offset + (U64)srcRow * rowSize
+
+            for (I32 x = 0; x < width; x++) {
+                const U8* p = row + x * bytesPerPixel
+                pixels[y * width + x] = __pixel(p[2], p[1], p[0])
+            }
+        }
+
+        *outWidth = width
+        *outHeight = height
+        return pixels
+    }
+
+    U0 drawImage(U32* data, I32 x, I32 y, I32 w, I32 h) {
+        I32 x0 = x < 0 ? 0 : x
+        I32 y0 = y < 0 ? 0 : y
+        I32 x1 = x + w > (I32)fb->width  ? (I32)fb->width  : x + w
+        I32 y1 = y + h > (I32)fb->height ? (I32)fb->height : y + h
+        if (x0 >= x1 || y0 >= y1) return
+
+        I32 count = x1 - x0
+        U32* src = data + (y0 - y) * w + (x0 - x)
+        U32* dst = (U32*)((U8*)fb->address + y0 * fb->pitch) + x0
+
+        for (I32 yo = y0; yo < y1; yo++) {
+            memcpy(dst, src, count * sizeof(U32))
+            src += w
+            dst = (U32*)((U8*)dst + fb->pitch)
+        }
     }
 
     U0 quad(I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b) {
