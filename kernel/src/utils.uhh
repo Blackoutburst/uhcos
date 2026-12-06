@@ -1,6 +1,9 @@
 #pragma once
 
+#include <string.uhh>
+
 namespace Utils {
-    U0 itoa(U8* buff, I32 num)
-    U0 print(U8* buff)
+    String itoa(I32 num)
+    U0 print(String str)
+    U0 print(const I8* str)
 }

@@ -1,0 +1,46 @@
+#pragma once
+
+#include <memory.uhh>
+
+namespace String {
+    self {
+        U8* handle = nullptr
+        U32 length = 0
+
+        It() {}
+
+        It(const I8* str) {
+            U32 l = 0
+            for (; str[l]; l++);
+            length = l
+            handle = (U8*)malloc(l + 1)
+            for (U32 i = 0; i < l; i++) {
+                handle[i] = str[i]
+            }
+            handle[l] = 0
+        }
+
+        It& operator=(const I8* str) {
+            ::free(handle)
+            *this = It(str)
+            return *this
+        }
+    }
+
+    String operator+(String a, String b)
+    U0 operator+=(String a, String b)
+    U8 operator==(String a, String b)
+    U8 operator!=(String a, String b)
+
+    String create(U32 size)
+    String from(const I8* str)
+    String from(U8* str)
+    U0 free(String str)
+    String copy(String str)
+    U0 concat(String s1, String s2)
+    U8 equals(String s1, String s2)
+    String substring(String str, U32 begin, U32 end)
+    String* split(String str, String delimiter)
+    U8 contains(String str, String sub)
+    U0 replace(String str, String old, String part)
+}
