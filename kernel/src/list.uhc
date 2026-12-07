@@ -1,3 +1,5 @@
+#include <new>
+
 template<typename T, U64 N>
 class StaticList {
     T data[N]
@@ -33,4 +35,102 @@ class StaticList {
     T* begin() { return data }
     T* end() { return data + count }
     
+}
+
+template<typename T>
+class ListNode {
+    T value
+    ListNode<T>* prev = nullptr
+    ListNode<T>* next = nullptr
+}
+
+template<typename T>
+class ListIterator {
+    ListNode<T>* node = nullptr
+
+    T& operator*() { return node->value }
+
+    ListIterator& operator++() {
+        node = node->next
+        return *this
+    }
+
+    U8 operator!=(ListIterator<T> other) { return node != other.node }
+}
+
+template<typename T>
+class List {
+    private ListNode<T>* head = nullptr
+    private ListNode<T>* tail = nullptr
+    private U64 count = 0
+
+    destructor() { clear() }
+
+    T& operator[](U64 index) { return at(index)->value }
+
+    List& push(const T& value) {
+        ListNode<T>* n = new (malloc(sizeof(ListNode<T>))) ListNode<T>{value, tail, nullptr}
+        if (tail) tail->next = n
+        else head = n
+        tail = n
+        count++
+        return *this
+    }
+
+    List& pushFront(const T& value) {
+        ListNode<T>* n = new (malloc(sizeof(ListNode<T>))) ListNode<T>{value, nullptr, head}
+        if (head) head->prev = n
+        else tail = n
+        head = n
+        count++
+        return *this
+    }
+
+    U0 removeAt(U64 index) {
+        if (index >= count) return
+        unlink(at(index))
+    }
+
+    U0 clear() {
+        while (head) unlink(head)
+    }
+
+    T& get(U64 index) { return at(index)->value }
+
+    T& first() {
+        if (!head) Panic.message("List is empty")
+        return head->value
+    }
+
+    T& last() {
+        if (!tail) Panic.message("List is empty")
+        return tail->value
+    }
+
+    U64 size() { return count }
+    ListIterator<T> begin() { return { head } }
+    ListIterator<T> end() { return { nullptr } }
+
+    private ListNode<T>* at(U64 index) {
+        if (index >= count) Panic.message("List index out of range")
+        ListNode<T>* n
+        if (index < count / 2) {
+            n = head
+            for (U64 i = 0; i < index; i++) n = n->next
+        } else {
+            n = tail
+            for (U64 i = count - 1; i > index; i--) n = n->prev
+        }
+        return n
+    }
+
+    private U0 unlink(ListNode<T>* n) {
+        if (n->prev) n->prev->next = n->next
+        else head = n->next
+        if (n->next) n->next->prev = n->prev
+        else tail = n->prev
+        n->~ListNode<T>()
+        free(n)
+        count--
+    }
 }

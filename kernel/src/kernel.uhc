@@ -1,34 +1,9 @@
 I32 main() {
-    /*
-    U32 w = 0
-    U32 h = 0
-    U32* pixels = Graphics.loadImage(logo_bmp, &w, &h)
-
-    U64 fbs[2] = { 0 }
-    Graphics.framebufferSize(fbs)
-    Graphics.drawImage(pixels, (fbs[0] / 2) - (w/2), (fbs[1] / 2) - (h/2), w, h)
-    free(pixels)
-
-    */
 
     CLI.__init()
 
-
-    {
-        String str = "Test..Split..AAA"
-        auto parts = str.split("..")
-        forEach(parts) { (p) ->
-            print(p)
-        }
-        String n = itoa(parts.count)
-        print("Parts: " + n)
-    }
-
-  
-    // Leak check
-    String heap = itoa(Heap.getUsed())
-    print("Leak:" + heap)
-    
+    U0* p = malloc(9999999999)
+   
     while (1) {
         Keyboard.__begin()
 

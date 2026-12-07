@@ -1,3 +1,5 @@
+extern "C" const U8 oom_bmp[]
+
 namespace Panic {
     static const I32 SCALE = 2
     static const I32 CELL = 6 * SCALE
@@ -67,6 +69,26 @@ namespace Panic {
         __field(0, 16, "RBP", f->rbp)
         __field(30, 16, "R14", f->r14)
         __field(30, 17, "R15", f->r15)
+        __halt()
+    }
+
+    [[noreturn]] U0 outOfMemory(U64 size) {
+        __clear()
+
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        U32 w = 0
+        U32 h = 0
+        Graphics.bmpSize(oom_bmp, &w, &h)
+        I32 x = ((I32)fbs[0] - (I32)w) / 2
+        I32 y = ((I32)fbs[1] - (I32)h) / 2
+        Graphics.drawBmp(oom_bmp, x, y)
+
+        char buf[19]
+        __hex(size, buf)
+        __text(0, 0, "KERNEL PANIC: OUT OF MEMORY")
+        __text(0, 1, "MALLOC SIZE")
+        __text(12, 1, buf)
         __halt()
     }
 

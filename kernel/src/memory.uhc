@@ -52,6 +52,8 @@ namespace Heap {
 
 U0* malloc(U64 size) {
     if (size == 0) return nullptr
+    U64 requested = size
+    if (size > ~(U64)0 - HEAP_ALIGN) Panic.outOfMemory(requested)
     size = (size + HEAP_ALIGN - 1) & ~(U64)(HEAP_ALIGN - 1)
 
     for (Heap.Block.It* b = head; b != nullptr; b = b->next) {
@@ -72,7 +74,7 @@ U0* malloc(U64 size) {
         return (U0*)((U8*)b + sizeof(Heap.Block.It))
     }
 
-    return nullptr
+    Panic.outOfMemory(requested)
 }
 
 U0 free(U0* ptr) {

@@ -2,7 +2,7 @@ namespace CLI {
     static const I32 HISTORY_SIZE = 1000 
     static const I32 MSG_LENGTH = 1024
     static const I32 BLINK_SPEED = 500
-    static const I32 FONT_SCALE = 2
+    static const I32 FONT_SCALE = 5
     static const I32 FONT_SIZE = 5 * FONT_SCALE
     static const I32 MARGIN = 20
 

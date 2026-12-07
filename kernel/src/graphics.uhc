@@ -59,6 +59,51 @@ namespace Graphics {
         return pixels
     }
 
+    // Size of a BMP that drawBmp can draw; 0 when the format is not supported.
+    U0 bmpSize(const U8* data, U32* outWidth, U32* outHeight) {
+        *outWidth = 0
+        *outHeight = 0
+        if (data[0] != 0x42 || data[1] != 0x4d) return
+        I32 width = (I32)__read32(data + 18)
+        I32 height = (I32)__read32(data + 22)
+        U32 bpp = data[28] | (data[29] << 8)
+        U32 compression = __read32(data + 30)
+        if (compression != 0 && !(compression == 3 && bpp == 32)) return
+        if (bpp != 24 && bpp != 32) return
+        if (width <= 0 || height == 0) return
+        *outWidth = width
+        *outHeight = height < 0 ? -height : height
+    }
+
+    // Draws a BMP straight into the framebuffer, clipped, without allocating
+    // (usable when the heap is exhausted).
+    U0 drawBmp(const U8* data, I32 x, I32 y) {
+        U32 w = 0
+        U32 h = 0
+        bmpSize(data, &w, &h)
+        if (w == 0) return
+
+        U32 offset = __read32(data + 10)
+        U8 topDown = (I32)__read32(data + 22) < 0
+        U32 bytesPerPixel = (data[28] | (data[29] << 8)) / 8
+        U32 rowSize = (w * bytesPerPixel + 3) & ~3u
+
+        for (I32 yo = 0; yo < (I32)h; yo++) {
+            I32 sy = y + yo
+            if (sy < 0 || sy >= (I32)fb->height) continue
+            I32 srcRow = topDown ? yo : (I32)h - 1 - yo
+            const U8* row = data + offset + (U64)srcRow * rowSize
+            U32* dst = (U32*)((U8*)fb->address + (U64)sy * fb->pitch)
+
+            for (I32 xo = 0; xo < (I32)w; xo++) {
+                I32 sx = x + xo
+                if (sx < 0 || sx >= (I32)fb->width) continue
+                const U8* p = row + xo * bytesPerPixel
+                dst[sx] = __pixel(p[2], p[1], p[0])
+            }
+        }
+    }
+
     U0 drawImage(U32* data, I32 x, I32 y, I32 w, I32 h) {
         I32 x0 = x < 0 ? 0 : x
         I32 y0 = y < 0 ? 0 : y
