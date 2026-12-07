@@ -1,0 +1,36 @@
+template<typename T, U64 N>
+class StaticList {
+    T data[N]
+    U64 count = 0
+
+    T& operator[](U64 index) {
+        if (index >= count) Panic.message("StaticList index out of range")
+        return data[index]
+    }
+
+    StaticList& push(const T& value) {
+        if (count >= N) return *this
+        data[count] = value
+        count++
+        return *this
+    }
+
+    U0 removeAt(U64 index) {
+        if (index >= count) return
+        for (U64 i = index; i + 1 < count; i++) data[i] = data[i + 1]
+        count--
+    }
+
+    U0 clear() { count = 0 }
+
+    T& get(U64 index) {
+        if (index >= count) Panic.message("StaticList index out of range")
+        return data[index]
+    }
+    
+    U64 size() { return count }
+    U64 capacity() { return N }
+    T* begin() { return data }
+    T* end() { return data + count }
+    
+}

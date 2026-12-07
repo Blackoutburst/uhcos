@@ -1,12 +1,24 @@
 #include <cstddef>
 #include <cstdint>
-#include <memory.uhh>
 
- #define HEAP_ALIGN 16
+#define memcpy __builtin_memcpy
+#define memset __builtin_memset
+#define memmove __builtin_memmove
+#define memcmp __builtin_memcmp
+
+#define HEAP_ALIGN 16
 
 static Heap.Block.It* head = nullptr
 
 namespace Heap {
+    namespace Block {
+        self {
+            U64 size = 0
+            U64 used = 0
+            Block* next = nullptr
+            Block* prev = nullptr
+        }
+    }
 
     U0 __init(U8* start, U64 length) {
         head = (Heap.Block.It*)start
@@ -88,7 +100,6 @@ U0 free(U0* ptr) {
 // functions, or stuff will eventually break.
 
 extern "C" {
-
 #ifdef memcpy
 #   undef memcpy
 #endif

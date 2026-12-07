@@ -1,0 +1,6 @@
+template<typename T, U64 N>
+U0 forEach(StaticList<T, N> list, lambda block(T) -> U0) {
+    for (auto& item : list) {
+        block(item)
+    }
+}

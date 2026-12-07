@@ -1,199 +1,146 @@
-#include <string.uhh>
-#include <utils.uhh>
+class String {
+    U8* handle = nullptr
+    U32 length = 0
 
-namespace String {
+    constructor(const I8* str) {
+        assign((const U8*)str, String.__strlen((const U8*)str))
+    }
 
-    String operator+(String a, String b) {
-        String r = String.copy(a)
-        String.concat(r, b)
+    constructor(const U8* str) {
+        assign(str, String.__strlen(str))
+    }
+
+    constructor(String other) {
+        assign(other.handle, other.length)
+    }
+
+    destructor() {
+        free(handle)
+    }
+
+    String operator+(String other) {
+        String r = *this
+        r.concat(other)
+
         return r
     }
 
-    U0 operator+=(String a, String b) {
-        String.concat(a, b)
+    U0 operator+=(String other) { concat(other) }
+    U8 operator==(String other) { return equals(other) }
+    U8 operator!=(String other) { return !equals(other) }
+
+    U0 concat(String other) {
+        U32 len = length + other.length
+        U8* buf = (U8*)malloc(len + 1)
+
+        memcpy(buf, handle, length)
+        memcpy(buf + length, other.handle, other.length)
+        buf[len] = 0
+        free(handle)
+        handle = buf
+        length = len
     }
 
-    U8 operator==(String a, String b) {
-        return String.equals(a, b)
-    }
+    U8 equals(String other) {
+        if (length != other.length) return 0
 
-    U8 operator!=(String a, String b) {
-        return !String.equals(a, b)
-    }
-
-    static U32 __strlen(U8* str) {
-        U32 l = 0
-        for (; str[l]; l++);
-        return l
-    }
-    
-    static String __from_impl(U8* str) {
-        U32 l = __strlen(str)
-        String s
-        s.length = l
-        s.handle = (U8*)malloc(sizeof(U8) * l + 1)
-
-        for (U32 i = 0; i < l; i++) {
-            s.handle[i] = str[i]
-        }
-        
-        s.handle[l] = 0
-
-        return s
-    }
-
-    String create(U32 size) {
-        String s
-        s.length = size
-        s.handle = (U8*)malloc(sizeof(U8*) * size + 1)
-
-        for (U32 i = 0; i < size; i++) {
-            s.handle[i] = 0
-        }
-        s.handle[size] = 0
-
-        return s
-    }
-
-    String from(const I8* str) {
-        return __from_impl((U8*)(str))
-    }
-    
-    String from(U8* str) {
-        return __from_impl(str)
-    }
-
-    String copy(String str) {
-        String nStr
-        nStr.length = str.length
-        nStr.handle = (U8*)malloc(sizeof(U8) * str.length + 1)
-        memcpy(nStr.handle, str.handle, str.length)
-        
-        nStr.handle[str.length] = 0
-        return nStr
-    }
-    
-    U0 free(String str) {
-        ::free(str.handle)
-    }
-
-    U0 concat(String s1, String s2) {
-        U32 len = s1.length + s2.length
-        String tmp = copy(s1)
-
-        String.free(s1)
-        s1.handle = (U8*)malloc(sizeof(U8) * len + 1)
-
-        U32 index = 0
-        for (; index < s1.length; index++) {
-            s1.handle[index] = tmp.handle[index]
-        }
-        for (U32 i = 0; i < s2.length; i++) {
-            s1.handle[index++] = s2.handle[i]
-        }
-
-        s1.handle[index] = 0
-
-        s1.length = len
-        String.free(tmp)
-    }
-
-    U8 equals(String s1, String s2) {
-        if (s1.length != s2.length) return 0
-
-        for (U32 i = 0; i < s1.length; i++) {
-            if (s1.handle[i] != s2.handle[i]) return 0
+        for (U32 i = 0; i < length; i++) {
+            if (handle[i] != other.handle[i]) return 0
         }
 
         return 1
     }
 
-    String substring(String str, U32 begin, U32 end) {
-        if (end < begin) return String.create(0)
-        String nStr = String.create(end - begin)
+    String substring(U32 begin, U32 end) {
+        if (end > length) end = length
+        if (end < begin) return String.__create(0)
 
-        U32 index = 0
-        for (U32 i = begin; i < end; i++) {
-            nStr.handle[index++] = str.handle[i]
-        }
+        String s
+        s.assign(handle + begin, end - begin)
 
-        nStr.handle[index] = 0
-
-        return nStr
+        return s
     }
 
-    static U8 __matchAt(String str, String d, U32 i) {
-        for (U32 k = 0; k < d.length; k++) {
-            if (str.handle[i + k] != d.handle[k]) return 0
+    I32 indexOf(String sub, U32 from) {
+        if (sub.length == 0) return from <= length ? (I32)from : -1
+        if (sub.length > length) return -1
+
+        for (U32 i = from; i + sub.length <= length; i++) {
+            U32 k = 0
+            while (k < sub.length && handle[i + k] == sub.handle[k]) k++
+            if (k == sub.length) return (I32)i
         }
-        return 1
+
+        return -1
     }
 
-    String* split(String str, String delimiter) {
-        U32 dLen = delimiter.length
-        U32 partsCount = 1
+    U8 contains(String sub) {
+        return indexOf(sub, 0) >= 0
+    }
 
-        if (dLen > 0 && str.length >= dLen) {
-            for (U32 i = 0; i <= str.length - dLen;) {
-                if (__matchAt(str, delimiter, i)) { partsCount++; i += dLen }
-                else i++
-            }
-        }
+    U0 replace(String old, String part) {
+        if (old.length == 0) return
 
-        String* parts = (String*)malloc(sizeof(String) * (partsCount + 1))
+        I32 at = indexOf(old, 0)
+        if (at < 0) return
 
+        String out
         U32 start = 0
-        U32 p = 0
-        if (dLen > 0 && str.length >= dLen) {
-            for (U32 i = 0; i <= str.length - dLen;) {
-                if (__matchAt(str, delimiter, i)) {
-                    parts[p++] = String.substring(str, start, i)
-                    i += dLen
-                    start = i
-                } else i++
+
+        while (at >= 0) {
+            out += substring(start, (U32)at)
+            out += part
+            start = (U32)at + old.length
+            at = indexOf(old, start)
+        }
+
+        out += substring(start, length)
+        *this = (String&&)(out)
+    }
+
+    template<U64 N = 16>
+    StaticList<String, N> split(String delimiter) {
+        StaticList<String, N> parts
+        U32 start = 0
+        if (delimiter.length > 0) {
+            for (I32 at = indexOf(delimiter, 0); at >= 0; at = indexOf(delimiter, start)) {
+                parts.push(substring(start, (U32)at))
+                start = (U32)at + delimiter.length
             }
         }
-        parts[p++] = String.substring(str, start, str.length)
-        parts[p].handle = nullptr
-        parts[p].length = 0
-
+        parts.push(substring(start, length))
         return parts
     }
 
-    U8 contains(String str, String sub) {
-        if (sub.length > str.length) return 0
-    
-        for (U32 i = 0; i < str.length; i++) {
-            U8 v = 1
-            for (U32 j = 0; j < sub.length; j++) {
-                if (sub.handle[j] != str.handle[i + j]) {
-                    v = 0
-                    break
-                }
-            }
-
-            if (v) return v
-        }
-
-        return 0
+    const I8* toString() {
+        return handle ? (const I8*)handle : ""
     }
 
-    U0 replace(String str, String old, String part) {
-        if (!String.contains(str, old)) return
-    
-        String* p = String.split(str, old)
-        String tmp = String.create(0)
+    private U0 assign(const U8* src, U32 n) {
+        U8* buf = (U8*)malloc(n + 1)
 
-        for (U32 i = 0; p[i].handle; i++) {
-            if (i > 0) String.concat(tmp, part)
-            String.concat(tmp, p[i])
-            String.free(p[i])
+        if (src) memcpy(buf, src, n)
+        else memset(buf, 0, n)
+
+        buf[n] = 0
+        free(handle)
+        handle = buf
+        length = n
+    }
+
+    object {
+        String __create(U32 size) {
+            String s
+            s.assign(nullptr, size)
+
+            return s
         }
 
-        String.free(str)
-        str = String.copy(tmp)
+        private U32 __strlen(const U8* str) {
+            U32 l = 0
+            for (; str[l]; l++);
 
-        String.free(tmp)
-        ::free(p)
+            return l
+        }
     }
 }

@@ -1,5 +1,3 @@
-#include <font.uhh>
-
 namespace Font {
 
     static const U32 table[128] = {

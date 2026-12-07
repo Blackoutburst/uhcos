@@ -1,2 +1,9 @@
 --target=x86_64-elf
 -ffreestanding
+-std=gnu++20
+-nostdinc
+-Ikernel/limine-protocol/include
+-isystem
+kernel/freestanding-c-hdrs/include
+-isystem
+kernel/freestanding-cxx-hdrs/include

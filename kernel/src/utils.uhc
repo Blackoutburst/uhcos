@@ -1,9 +1,6 @@
-#include <utils.uhh>
-#include <cli.uhh>
-
 namespace Utils {
     String itoa(I32 num) {
-        String str = String.create(12)
+        String str = String.__create(12)
         I32 index = 0
         U8 negative = num < 0 ? 1 : 0
         U32 uNum = negative ? 0u - (U32)num : (U32)num 

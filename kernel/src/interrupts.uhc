@@ -1,9 +1,31 @@
-#include <interrupts.uhh>
-#include <panic.uhh>
-
-extern "C" U64 isr_stub_table[]
-
 namespace Interrupts {
+    namespace Frame {
+        self {
+            U64 r15 = 0
+            U64 r14 = 0
+            U64 r13 = 0
+            U64 r12 = 0
+            U64 r11 = 0
+            U64 r10 = 0
+            U64 r9 = 0
+            U64 r8 = 0
+            U64 rbp = 0
+            U64 rdi = 0
+            U64 rsi = 0
+            U64 rdx = 0
+            U64 rcx = 0
+            U64 rbx = 0
+            U64 rax = 0
+            U64 vector = 0
+            U64 error = 0
+            U64 rip = 0
+            U64 cs = 0
+            U64 rflags = 0
+            U64 rsp = 0
+            U64 ss = 0
+        }
+    }
+
     static U64 idt[256 * 2] __attribute__((aligned(16))) = { 0 }
     static U16 idtr[5] = { 0 }
 
@@ -50,6 +72,8 @@ namespace Interrupts {
         asm volatile ("lidt %0" : : "m"(idtr))
     }
 }
+
+extern "C" U64 isr_stub_table[]
 
 __attribute__((target("general-regs-only")))
 extern "C" U0 interrupt_dispatch(Interrupts.Frame.It* frame) {

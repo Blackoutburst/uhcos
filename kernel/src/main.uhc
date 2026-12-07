@@ -1,10 +1,4 @@
 #include <limine.h>
-#include <memory.uhh>
-#include <interrupts.uhh>
-#include <clock.uhh>
-#include <graphics.uhh>
-#include <cli.uhh>
-#include <kernel.uhh>
 
 namespace {
 
@@ -106,13 +100,6 @@ extern "C" U0 kmain() {
 
     Interrupts.__init()
 
-    for (U0 (**ctor)() = __init_array_start; ctor < __init_array_end; ) {
-        (*ctor++)()
-    }
-    for (U0 (**ctor)() = __ctors_end; ctor > __ctors_start; ) {
-        (*--ctor)()
-    }
-
     if (memmap_request.response == nullptr || hhdm_request.response == nullptr) {
         hcf()
     }
@@ -132,6 +119,13 @@ extern "C" U0 kmain() {
     }
 
     Heap.__init((U8*)(mmap->base + hhdm), mmap->length)
+
+    for (U0 (**ctor)() = __init_array_start; ctor < __init_array_end; ) {
+        (*ctor++)()
+    }
+    for (U0 (**ctor)() = __ctors_end; ctor > __ctors_start; ) {
+        (*--ctor)()
+    }
 
     if (framebuffer_request.response == nullptr|| framebuffer_request.response->framebuffer_count < 1) {
         hcf()

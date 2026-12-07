@@ -1,9 +1,3 @@
-#include <cli.uhh>
-#include <keyboard.uhh>
-#include <clock.uhh>
-#include <graphics.uhh>
-#include <font.uhh>
-
 namespace CLI {
     static const I32 HISTORY_SIZE = 1000 
     static const I32 MSG_LENGTH = 1024
@@ -111,7 +105,6 @@ namespace CLI {
         I32 x = MARGIN + position * (FONT_SIZE + FONT_SCALE)
         I32 y = fbs[1] - MARGIN
         if (x >= (I32)fbs[0]) return
-        
         
         Graphics.quad(x, y, FONT_SIZE, FONT_SCALE, r, g, b)
     }

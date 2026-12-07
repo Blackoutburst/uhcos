@@ -1,5 +1,4 @@
-#include <graphics.uhh>
-#include <memory.uhh>
+#include <limine.h>
 
 namespace Graphics {
     static limine_framebuffer* fb

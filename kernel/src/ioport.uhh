@@ -1,6 +1,0 @@
-#pragma once
-
-namespace IOPort {
-    U8 in(U16 port)
-    U0 out(U16 port, U8 val)
-}

@@ -1,13 +1,3 @@
-#include <keyboard.uhh>
-#include <cli.uhh>
-#include <utils.uhh>
-#include <memory.uhh>
-#include <graphics.uhh>
-#include <clock.uhh>
-#include <string.uhh>
-
-#include <logo_bmp.uhh>
-
 I32 main() {
     /*
     U32 w = 0
@@ -20,16 +10,25 @@ I32 main() {
     free(pixels)
 
     */
-    
+
     CLI.__init()
 
 
+    {
+        String str = "Test..Split..AAA"
+        auto parts = str.split("..")
+        forEach(parts) { (p) ->
+            Utils.print(p)
+        }
+        String n = Utils.itoa(parts.count)
+        Utils.print("Parts: " + n)
+    }
+
+  
     // Leak check
     String heap = Utils.itoa(Heap.getUsed())
-    Utils.print(heap)
-
-    Utils.print("aULRA")
-
+    Utils.print("Leak:" + heap)
+    
     while (1) {
         Keyboard.__begin()
 

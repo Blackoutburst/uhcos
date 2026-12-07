@@ -1,7 +1,3 @@
-#include <panic.uhh>
-#include <font.uhh>
-#include <graphics.uhh>
-
 namespace Panic {
     static const I32 SCALE = 2
     static const I32 CELL = 6 * SCALE
@@ -41,7 +37,7 @@ namespace Panic {
         Graphics.quad(0, 0, fbs[0], fbs[1], 0, 0, 0)
     }
 
-    U0 exception(Interrupts.Frame.It* f) {
+    [[noreturn]] U0 exception(Interrupts.Frame.It* f) {
         U64 cr2
         asm volatile ("mov %%cr2, %0" : "=r"(cr2))
 
@@ -74,7 +70,7 @@ namespace Panic {
         __halt()
     }
 
-    U0 message(const char* msg) {
+    [[noreturn]] U0 message(const char* msg) {
         __clear()
         __text(0, 0, "KERNEL PANIC")
         __text(0, 1, msg)

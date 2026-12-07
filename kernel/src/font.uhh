@@ -1,6 +1,0 @@
-#pragma once
-#include <memory.uhh>
-
-namespace Font {
-    U0 getChar(U8 buff[], const U8 c)
-}
