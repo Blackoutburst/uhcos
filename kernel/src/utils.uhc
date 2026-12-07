@@ -1,19 +1,125 @@
 String itoa(I32 num) {
-    String str = String.__create(12)
-    I32 index = 0
+    U8 buf[12]
+    I32 index = 11
+    buf[index] = 0
     U8 negative = num < 0 ? 1 : 0
-    U32 uNum = negative ? 0u - (U32)num : (U32)num 
-    
-    while (uNum > 0) {
-        str.handle[index++] = (U8)((uNum % 10u) + '0')
+    U32 uNum = negative ? 0u - (U32)num : (U32)num
+
+    do {
+        buf[--index] = (U8)((uNum % 10u) + '0')
         uNum /= 10u
+    } while (uNum > 0)
+
+    if (negative) buf[--index] = '-'
+
+    return String(buf + index)
+}
+
+String utoa(U64 num) {
+    U8 buf[21]
+    I32 index = 20
+    buf[index] = 0
+
+    do {
+        buf[--index] = (U8)((num % 10) + '0')
+        num /= 10
+    } while (num > 0)
+
+    return String(buf + index)
+}
+
+String ftoa(F64 value, U32 decimals = 2) {
+    if (value != value) return String("nan")
+    U8 negative = value < 0 ? 1 : 0
+    if (negative) value = -value
+    if (value >= 1.8e19) return String(negative ? "-inf" : "inf")
+    if (decimals > 9) decimals = 9
+
+    U64 scale = 1
+    for (U32 i = 0; i < decimals; i++) scale *= 10
+
+    F64 rounded = value + 0.5 / (F64)scale
+    U64 whole = (U64)rounded
+    U64 frac = (U64)((rounded - (F64)whole) * (F64)scale)
+    if (frac >= scale) {
+        frac -= scale
+        whole++
+    }
+    if (whole == 0 && frac == 0) negative = 0
+
+    U8 buf[32]
+    I32 index = 31
+    buf[index] = 0
+
+    for (U32 i = 0; i < decimals; i++) {
+        buf[--index] = (U8)((frac % 10) + '0')
+        frac /= 10
+    }
+    if (decimals > 0) buf[--index] = '.'
+
+    do {
+        buf[--index] = (U8)((whole % 10) + '0')
+        whole /= 10
+    } while (whole > 0)
+
+    if (negative) buf[--index] = '-'
+
+    return String(buf + index)
+}
+
+static U8 __parseSign(String s, U32& i) {
+    while (i < s.length && (s.handle[i] == ' ' || s.handle[i] == '\t')) i++
+    if (i < s.length && (s.handle[i] == '-' || s.handle[i] == '+')) return s.handle[i++] == '-'
+    return 0
+}
+
+static U64 __parseDigits(String s, U32& i, U64 limit) {
+    U64 result = 0
+    for (; i < s.length && s.handle[i] >= '0' && s.handle[i] <= '9'; i++) {
+        U64 d = s.handle[i] - '0'
+        if (result > (limit - d) / 10) result = limit
+        else result = result * 10 + d
+    }
+    return result
+}
+
+U64 atou(String s) {
+    U32 i = 0
+    if (__parseSign(s, i)) return 0
+    return __parseDigits(s, i, ~(U64)0)
+}
+
+I32 atoi(String s) {
+    U32 i = 0
+    U8 negative = __parseSign(s, i)
+    U64 m = __parseDigits(s, i, negative ? 2147483648ull : 2147483647ull)
+    return negative ? (I32)(0 - m) : (I32)m
+}
+
+F64 atof(String s) {
+    U32 i = 0
+    U8 negative = __parseSign(s, i)
+    F64 value = 0
+
+    for (; i < s.length && s.handle[i] >= '0' && s.handle[i] <= '9'; i++)
+        value = value * 10 + (s.handle[i] - '0')
+
+    if (i < s.length && s.handle[i] == '.') {
+        F64 place = 0.1
+        for (i++; i < s.length && s.handle[i] >= '0' && s.handle[i] <= '9'; i++) {
+            value += (s.handle[i] - '0') * place
+            place *= 0.1
+        }
     }
 
-    if (index == 0) str.handle[index++] = '0'
-    if (negative) str.handle[index++] = '-'
-    str.handle[index] = 0
+    if (i < s.length && (s.handle[i] == 'e' || s.handle[i] == 'E')) {
+        i++
+        U8 expNegative = __parseSign(s, i)
+        U64 exp = __parseDigits(s, i, 400)
+        for (U64 e = 0; e < exp; e++) value = expNegative ? value / 10 : value * 10
+    }
 
-    return str
+    return negative ? -value : value
 }
 
 U0 print(String str) {
@@ -22,4 +128,11 @@ U0 print(String str) {
 
 U0 print(const I8* str) {
     CLI.__append_msg((U8*)str)
+}
+
+extern "C" {
+I32 snprintf(I8* str, size_t size, const I8* format, ...) {
+    // TODO: %s %i %d %f %%
+    return 0
+}
 }

@@ -1,0 +1,4 @@
+F32 sqrt(F32 x) {
+    return __builtin_sqrtf(x)
+}
+

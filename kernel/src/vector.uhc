@@ -1,0 +1,338 @@
+template<typename T>
+class Vector2 {
+    T x
+    T y
+
+    tostring "[%i, %i]", x, y
+
+    constructor(T s) {
+        this.x = s
+        this.y = s
+    }
+
+    constructor(T x, T y) {
+        this.x = x
+        this.y = y
+    }
+
+    constructor(Vector2 v) {
+        this.x = v.x
+        this.y = v.y
+    }
+
+    Vector2& set(T x, T y) {
+        this.x = x
+        this.y = y
+        
+        return *this
+    }
+
+    Vector2& add(Vector2 v) {
+        this.x += v.x
+        this.y += v.y
+
+        return *this
+    }
+
+    Vector2& sub(Vector2 v) {
+        this.x -= v.x
+        this.y -= v.y
+
+        return *this
+    }
+
+    Vector2& mul(Vector2 v) {
+        this.x *= v.x
+        this.y *= v.y
+
+        return *this
+    }
+
+    Vector2& div(Vector2 v) {
+        this.x /= v.x
+        this.y /= v.y
+
+        return *this
+    }
+
+    Vector2& invert() {
+        this.x = -this.x
+        this.y = -this.y
+
+        return *this
+    }
+
+    Vector2& scale(T s) {
+        this.x = x * s
+        this.y = y * s
+
+        return *this
+    }
+
+    U8 equals(Vector2 v) { return this.x == v.x && this.y == v.y }
+    T dot(Vector2 v) { return this.x * v.x + this.y * v.y }
+    F32 length() { return sqrt((F32)(this.x * this.x + this.y * this.y)) }
+    
+    Vector2& normalize() { 
+        F32 mag = this.length()
+        if (mag != 0.0f) {
+            this.x /= mag
+            this.y /= mag
+        }
+
+        return *this
+    }
+
+    Vector2 operator+(Vector2 v) { return Vector2(x + v.x, y + v.y) }
+    Vector2 operator-(Vector2 v) { return Vector2(x - v.x, y - v.y) }
+    Vector2 operator*(Vector2 v) { return Vector2(x * v.x, y * v.y) }
+    Vector2 operator/(Vector2 v) { return Vector2(x / v.x, y / v.y) }
+    Vector2 operator*(T s) { return Vector2(x * s, y * s) }
+    Vector2 operator/(T s) { return Vector2(x / s, y / s) }
+    Vector2 operator-() { return Vector2(-x, -y) }
+    
+    Vector2& operator+=(Vector2 v) { return add(v) }
+    Vector2& operator-=(Vector2 v) { return sub(v) }
+    Vector2& operator*=(Vector2 v) { return mul(v) }
+    Vector2& operator/=(Vector2 v) { return div(v) }
+    
+    U8 operator==(Vector2 v) { return equals(v) }
+    U8 operator!=(Vector2 v) { return !equals(v) } 
+}
+
+template<typename T>
+class Vector3 {
+    T x
+    T y
+    T z
+
+    constructor(T s) {
+        this.x = s
+        this.y = s
+        this.z = s
+    }
+
+    constructor(T x, T y, T z) {
+        this.x = x
+        this.y = y
+        this.z = z
+    }
+
+    constructor(Vector3 v) {
+        this.x = v.x
+        this.y = v.y
+        this.z = v.z
+    }
+
+    Vector3& set(T x, T y, T z) {
+        this.x = x
+        this.y = y
+        this.z = z
+        
+        return *this
+    }
+
+    Vector3& add(Vector3 v) {
+        this.x += v.x
+        this.y += v.y
+        this.z += v.z
+
+        return *this
+    }
+
+    Vector3& sub(Vector3 v) {
+        this.x -= v.x
+        this.y -= v.y
+        this.z -= v.z
+
+        return *this
+    }
+
+    Vector3& mul(Vector3 v) {
+        this.x *= v.x
+        this.y *= v.y
+        this.z *= v.z
+
+        return *this
+    }
+
+    Vector3& div(Vector3 v) {
+        this.x /= v.x
+        this.y /= v.y
+        this.z /= v.z
+
+        return *this
+    }
+
+    Vector3& invert() {
+        this.x = -this.x
+        this.y = -this.y
+        this.z = -this.z
+
+        return *this
+    }
+
+    Vector3& scale(T s) {
+        this.x = x * s
+        this.y = y * s
+        this.z = z * s
+
+        return *this
+    }
+
+    U8 equals(Vector3 v) { return this.x == v.x && this.y == v.y && this.z == v.z }
+    T dot(Vector3 v) { return this.x * v.x + this.y * v.y + this.z * v.z }
+    F32 length() { return sqrt((F32)(this.x * this.x + this.y * this.y + this.z * this.z)) }
+    
+    Vector3& normalize() { 
+        F32 mag = this.length()
+        if (mag != 0.0f) {
+            this.x /= mag
+            this.y /= mag
+            this.z /= mag
+        }
+
+        return *this
+    }
+
+    Vector3 operator+(Vector3 v) { return Vector3(x + v.x, y + v.y, z + v.z) }
+    Vector3 operator-(Vector3 v) { return Vector3(x - v.x, y - v.y, z - v.z) }
+    Vector3 operator*(Vector3 v) { return Vector3(x * v.x, y * v.y, z * v.z) }
+    Vector3 operator/(Vector3 v) { return Vector3(x / v.x, y / v.y, z / v.z) }
+    Vector3 operator*(T s) { return Vector3(x * s, y * s, z * s) }
+    Vector3 operator/(T s) { return Vector3(x / s, y / s, z / s) }
+    Vector3 operator-() { return Vector3(-x, -y, -z) }
+    
+    Vector3& operator+=(Vector3 v) { return add(v) }
+    Vector3& operator-=(Vector3 v) { return sub(v) }
+    Vector3& operator*=(Vector3 v) { return mul(v) }
+    Vector3& operator/=(Vector3 v) { return div(v) }
+    
+    U8 operator==(Vector3 v) { return equals(v) }
+    U8 operator!=(Vector3 v) { return !equals(v) }
+}
+
+
+template<typename T>
+class Vector4 {
+    T x
+    T y
+    T z
+    T w
+
+    constructor(T s) {
+        this.x = s
+        this.y = s
+        this.z = s
+        this.w = s
+    }
+
+    constructor(T x, T y, T z, T w) {
+        this.x = x
+        this.y = y
+        this.z = z
+        this.w = w
+    }
+
+    constructor(Vector4 v) {
+        this.x = v.x
+        this.y = v.y
+        this.z = v.z
+        this.w = v.w
+    }
+
+    Vector4& set(T x, T y, T z, T w) {
+        this.x = x
+        this.y = y
+        this.z = z
+        this.w = w
+        
+        return *this
+    }
+
+    Vector4& add(Vector4 v) {
+        this.x += v.x
+        this.y += v.y
+        this.z += v.z
+        this.w += v.w
+
+        return *this
+    }
+
+    Vector4& sub(Vector4 v) {
+        this.x -= v.x
+        this.y -= v.y
+        this.z -= v.z
+        this.w -= v.w
+
+        return *this
+    }
+
+    Vector4& mul(Vector4 v) {
+        this.x *= v.x
+        this.y *= v.y
+        this.z *= v.z
+        this.w *= v.w
+
+        return *this
+    }
+
+    Vector4& div(Vector4 v) {
+        this.x /= v.x
+        this.y /= v.y
+        this.z /= v.z
+        this.w /= v.w
+
+        return *this
+    }
+
+    Vector4& invert() {
+        this.x = -this.x
+        this.y = -this.y
+        this.z = -this.z
+        this.w = -this.w
+
+        return *this
+    }
+
+    Vector4& scale(T s) {
+        this.x = x * s
+        this.y = y * s
+        this.z = z * s
+        this.w = w * s
+
+        return *this
+    }
+
+    U8 equals(Vector4 v) { return this.x == v.x && this.y == v.y && this.z == v.z && this.w == v.w }
+    T dot(Vector4 v) { return this.x * v.x + this.y * v.y + this.z * v.z + this.w * v.w }
+    F32 length() { return sqrt((F32)(this.x * this.x + this.y * this.y + this.z * this.z + this.w * this.w)) }
+    
+    Vector4& normalize() { 
+        F32 mag = this.length()
+        if (mag != 0.0f) {
+            this.x /= mag
+            this.y /= mag
+            this.z /= mag
+            this.w /= mag
+        }
+
+        return *this
+    }
+
+    Vector4 operator+(Vector4 v) { return Vector4(x + v.x, y + v.y, z + v.z, w + v.w) }
+    Vector4 operator-(Vector4 v) { return Vector4(x - v.x, y - v.y, z - v.z, w - v.w) }
+    Vector4 operator*(Vector4 v) { return Vector4(x * v.x, y * v.y, z * v.z, w * v.w) }
+    Vector4 operator/(Vector4 v) { return Vector4(x / v.x, y / v.y, z / v.z, w / v.w) }
+    Vector4 operator*(T s) { return Vector4(x * s, y * s, z * s, w * s) }
+    Vector4 operator/(T s) { return Vector4(x / s, y / s, z / s, w / s) }
+    Vector4 operator-() { return Vector4(-x, -y, -z, -w) }
+    
+    Vector4& operator+=(Vector4 v) { return add(v) }
+    Vector4& operator-=(Vector4 v) { return sub(v) }
+    Vector4& operator*=(Vector4 v) { return mul(v) }
+    Vector4& operator/=(Vector4 v) { return div(v) }
+    
+    U8 operator==(Vector4 v) { return equals(v) }
+    U8 operator!=(Vector4 v) { return !equals(v) }
+}

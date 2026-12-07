@@ -59,7 +59,6 @@ namespace Graphics {
         return pixels
     }
 
-    // Size of a BMP that drawBmp can draw; 0 when the format is not supported.
     U0 bmpSize(const U8* data, U32* outWidth, U32* outHeight) {
         *outWidth = 0
         *outHeight = 0
@@ -75,8 +74,6 @@ namespace Graphics {
         *outHeight = height < 0 ? -height : height
     }
 
-    // Draws a BMP straight into the framebuffer, clipped, without allocating
-    // (usable when the heap is exhausted).
     U0 drawBmp(const U8* data, I32 x, I32 y) {
         U32 w = 0
         U32 h = 0

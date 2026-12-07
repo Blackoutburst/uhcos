@@ -2,8 +2,12 @@ I32 main() {
 
     CLI.__init()
 
-    U0* p = malloc(9999999999)
-   
+    Vector2<I32> vec = Vector2(5, 10)
+    auto a = itoa(vec.x)
+    auto b = itoa(vec.y)
+
+    print(a + " | " + b)
+
     while (1) {
         Keyboard.__begin()
 
