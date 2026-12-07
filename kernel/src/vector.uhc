@@ -81,13 +81,13 @@ class Vector2 {
         return *this
     }
 
-    Vector2 operator+(Vector2 v) { return Vector2(x + v.x, y + v.y) }
-    Vector2 operator-(Vector2 v) { return Vector2(x - v.x, y - v.y) }
-    Vector2 operator*(Vector2 v) { return Vector2(x * v.x, y * v.y) }
-    Vector2 operator/(Vector2 v) { return Vector2(x / v.x, y / v.y) }
-    Vector2 operator*(T s) { return Vector2(x * s, y * s) }
-    Vector2 operator/(T s) { return Vector2(x / s, y / s) }
-    Vector2 operator-() { return Vector2(-x, -y) }
+    Vector2 operator+(Vector2 v) { return Vector2(this.x + v.x, this.y + v.y) }
+    Vector2 operator-(Vector2 v) { return Vector2(this.x - v.x, this.y - v.y) }
+    Vector2 operator*(Vector2 v) { return Vector2(this.x * v.x, this.y * v.y) }
+    Vector2 operator/(Vector2 v) { return Vector2(this.x / v.x, this.y / v.y) }
+    Vector2 operator*(T s) { return Vector2(this.x * s, this.y * s) }
+    Vector2 operator/(T s) { return Vector2(this.x / s, this.y / s) }
+    Vector2 operator-() { return Vector2(-this.x, -this.y) }
     
     Vector2& operator+=(Vector2 v) { return add(v) }
     Vector2& operator-=(Vector2 v) { return sub(v) }
@@ -193,13 +193,13 @@ class Vector3 {
         return *this
     }
 
-    Vector3 operator+(Vector3 v) { return Vector3(x + v.x, y + v.y, z + v.z) }
-    Vector3 operator-(Vector3 v) { return Vector3(x - v.x, y - v.y, z - v.z) }
-    Vector3 operator*(Vector3 v) { return Vector3(x * v.x, y * v.y, z * v.z) }
-    Vector3 operator/(Vector3 v) { return Vector3(x / v.x, y / v.y, z / v.z) }
-    Vector3 operator*(T s) { return Vector3(x * s, y * s, z * s) }
-    Vector3 operator/(T s) { return Vector3(x / s, y / s, z / s) }
-    Vector3 operator-() { return Vector3(-x, -y, -z) }
+    Vector3 operator+(Vector3 v) { return Vector3(this.x + v.x, this.y + v.y, this.z + v.z) }
+    Vector3 operator-(Vector3 v) { return Vector3(this.x - v.x, this.y - v.y, this.z - v.z) }
+    Vector3 operator*(Vector3 v) { return Vector3(this.x * v.x, this.y * v.y, this.z * v.z) }
+    Vector3 operator/(Vector3 v) { return Vector3(this.x / v.x, this.y / v.y, this.z / v.z) }
+    Vector3 operator*(T s) { return Vector3(this.x * s, this.y * s, this.z * s) }
+    Vector3 operator/(T s) { return Vector3(this.x / s, this.y / s, this.z / s) }
+    Vector3 operator-() { return Vector3(-this.x, -this.y, -this.z) }
     
     Vector3& operator+=(Vector3 v) { return add(v) }
     Vector3& operator-=(Vector3 v) { return sub(v) }
@@ -318,13 +318,13 @@ class Vector4 {
         return *this
     }
 
-    Vector4 operator+(Vector4 v) { return Vector4(x + v.x, y + v.y, z + v.z, w + v.w) }
-    Vector4 operator-(Vector4 v) { return Vector4(x - v.x, y - v.y, z - v.z, w - v.w) }
-    Vector4 operator*(Vector4 v) { return Vector4(x * v.x, y * v.y, z * v.z, w * v.w) }
-    Vector4 operator/(Vector4 v) { return Vector4(x / v.x, y / v.y, z / v.z, w / v.w) }
-    Vector4 operator*(T s) { return Vector4(x * s, y * s, z * s, w * s) }
-    Vector4 operator/(T s) { return Vector4(x / s, y / s, z / s, w / s) }
-    Vector4 operator-() { return Vector4(-x, -y, -z, -w) }
+    Vector4 operator+(Vector4 v) { return Vector4(this.x + v.x, this.y + v.y, this.z + v.z, this.w + v.w) }
+    Vector4 operator-(Vector4 v) { return Vector4(this.x - v.x, this.y - v.y, this.z - v.z, this.w - v.w) }
+    Vector4 operator*(Vector4 v) { return Vector4(this.x * v.x, this.y * v.y, this.z * v.z, this.w * v.w) }
+    Vector4 operator/(Vector4 v) { return Vector4(this.x / v.x, this.y / v.y, this.z / v.z, this.w / v.w) }
+    Vector4 operator*(T s) { return Vector4(this.x * s, this.y * s, this.z * s, this.w * s) }
+    Vector4 operator/(T s) { return Vector4(this.x / s, this.y / s, this.z / s, this.w / s) }
+    Vector4 operator-() { return Vector4(-this.x, -this.y, -this.z, -this.w) }
     
     Vector4& operator+=(Vector4 v) { return add(v) }
     Vector4& operator-=(Vector4 v) { return sub(v) }
