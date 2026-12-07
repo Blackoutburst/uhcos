@@ -18,16 +18,16 @@ I32 main() {
         String str = "Test..Split..AAA"
         auto parts = str.split("..")
         forEach(parts) { (p) ->
-            Utils.print(p)
+            print(p)
         }
-        String n = Utils.itoa(parts.count)
-        Utils.print("Parts: " + n)
+        String n = itoa(parts.count)
+        print("Parts: " + n)
     }
 
   
     // Leak check
-    String heap = Utils.itoa(Heap.getUsed())
-    Utils.print("Leak:" + heap)
+    String heap = itoa(Heap.getUsed())
+    print("Leak:" + heap)
     
     while (1) {
         Keyboard.__begin()

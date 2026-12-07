@@ -1,27 +1,25 @@
-namespace Utils {
-    String itoa(I32 num) {
-        String str = String.__create(12)
-        I32 index = 0
-        U8 negative = num < 0 ? 1 : 0
-        U32 uNum = negative ? 0u - (U32)num : (U32)num 
-        
-        while (uNum > 0) {
-            str.handle[index++] = (U8)((uNum % 10u) + '0')
-            uNum /= 10u
-        }
-
-        if (index == 0) str.handle[index++] = '0'
-        if (negative) str.handle[index++] = '-'
-        str.handle[index] = 0
-
-        return str
+String itoa(I32 num) {
+    String str = String.__create(12)
+    I32 index = 0
+    U8 negative = num < 0 ? 1 : 0
+    U32 uNum = negative ? 0u - (U32)num : (U32)num 
+    
+    while (uNum > 0) {
+        str.handle[index++] = (U8)((uNum % 10u) + '0')
+        uNum /= 10u
     }
 
-    U0 print(String str) {
-        CLI.__append_msg(str.handle)
-    }
+    if (index == 0) str.handle[index++] = '0'
+    if (negative) str.handle[index++] = '-'
+    str.handle[index] = 0
 
-    U0 print(const I8* str) {
-        CLI.__append_msg((U8*)str)
-    }
+    return str
+}
+
+U0 print(String str) {
+    CLI.__append_msg(str.handle)
+}
+
+U0 print(const I8* str) {
+    CLI.__append_msg((U8*)str)
 }
