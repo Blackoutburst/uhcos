@@ -1,0 +1,120 @@
+namespace Shell {
+    static const I32 CAT_MAX = 8192
+
+    static U8 __eq(const I8* a, const I8* b) {
+        I32 i = 0
+        for (; a[i] && b[i]; i++) if (a[i] != b[i]) return 0
+        return a[i] == b[i]
+    }
+
+    static U32 __len(const I8* s) {
+        U32 n = 0
+        while (s[n]) n++
+        return n
+    }
+
+    static I8* __word(I8** s) {
+        I8* p = *s
+        while (*p == ' ') p++
+        I8* start = p
+        while (*p && *p != ' ') p++
+        if (*p) *p++ = 0
+        *s = p
+        return start
+    }
+
+    static const I8* __err(I64 r) {
+        switch (r) {
+            case FAT_ERR_NOT_MOUNTED: return "no filesystem mounted"
+            case FAT_ERR_BAD_FS:      return "corrupt or unsupported filesystem"
+            case FAT_ERR_NOT_FOUND:   return "not found"
+            case FAT_ERR_NOT_DIR:     return "not a directory"
+            case FAT_ERR_IS_DIR:      return "is a directory"
+            case FAT_ERR_EXISTS:      return "already exists"
+            case FAT_ERR_BAD_NAME:    return "bad name (8.3 only: NAME.EXT, max 8+3 chars)"
+            case FAT_ERR_NOT_EMPTY:   return "directory not empty"
+            case FAT_ERR_FULL:        return "disk full"
+            case FAT_ERR_RANGE:       return "offset out of range"
+            case ATA_ERR_NO_DRIVE:    return "no drive"
+            case ATA_ERR_TIMEOUT:     return "disk timeout"
+            case ATA_ERR_DEVICE:      return "disk error"
+        }
+        return "error"
+    }
+
+    static U8 __check(I64 r) {
+        if (r >= 0) return 1
+        print(String("error: ") + __err(r))
+        return 0
+    }
+
+    static U0 __ls(const I8* path) {
+        FAT.Entry.It e
+        I32 r = 0
+        U32 i = 0
+        for (; (r = FAT.readDir(path, i, &e)) == 0; i++) {
+            if (e.attr & FAT_ATTR_DIR) print(String((const I8*)e.name) + "/")
+            else print(String((const I8*)e.name) + "  " + utoa(e.size))
+        }
+        if (r != FAT_ERR_END) __check(r)
+        else if (i == 0) print("(empty)")
+    }
+
+    static U0 __cat(const I8* path) {
+        U8* buf = (U8*)malloc(CAT_MAX + 1)
+        I64 n = FAT.read(path, 0, buf, CAT_MAX)
+        if (__check(n)) {
+            buf[n] = 0
+            I8* line = (I8*)buf
+            for (I64 i = 0; i <= n; i++) {
+                if (buf[i] == '\n' || buf[i] == 0) {
+                    U8 last = buf[i] == 0
+                    buf[i] = 0
+                    if (line[0] || !last) print(line[0] ? line : " ")
+                    line = (I8*)buf + i + 1
+                    if (last) break
+                }
+            }
+            FAT.Entry.It e
+            if (FAT.stat(path, &e) == 0 && e.size > CAT_MAX) print(String("... (") + utoa(e.size - CAT_MAX) + " more bytes)")
+        }
+        free(buf)
+    }
+
+    static U0 __append(const I8* path, const I8* text) {
+        I32 r = FAT.create(path)
+        if (r && r != FAT_ERR_EXISTS && !__check(r)) return
+        FAT.Entry.It e
+        if (!__check(FAT.stat(path, &e))) return
+        if (!__check(FAT.write(path, e.size, (const U8*)text, __len(text)))) return
+        __check(FAT.write(path, e.size + __len(text), (const U8*)"\n", 1))
+    }
+
+    U0 exec(I8* line) {
+        I8* rest = line
+        I8* cmd = __word(&rest)
+        I8* path = __word(&rest)
+        while (*rest == ' ') rest++
+        if (!cmd[0]) return
+
+        if (__eq(cmd, "help")) {
+            print("ls [path]  cat <path>  write <path> <text>  append <path> <text>")
+            print("touch <path>  mkdir <path>  rm <path>")
+        }
+        else if (__eq(cmd, "ls")) __ls(path[0] ? path : "/")
+        else if (!path[0] && (__eq(cmd, "cat") || __eq(cmd, "write") || __eq(cmd, "append") ||
+                              __eq(cmd, "touch") || __eq(cmd, "mkdir") || __eq(cmd, "rm"))) print("missing path")
+        else if (__eq(cmd, "cat")) __cat(path)
+        else if (__eq(cmd, "write")) {
+            I32 n = __len(rest)
+            rest[n] = '\n'
+            __check(FAT.writeFile(path, (const U8*)rest, n + 1))
+            rest[n] = 0
+        }
+        else if (__eq(cmd, "append")) __append(path, rest)
+        else if (__eq(cmd, "touch")) { I32 r = FAT.create(path); if (r != FAT_ERR_EXISTS) __check(r) }
+        else if (__eq(cmd, "mkdir")) __check(FAT.mkdir(path))
+        else if (__eq(cmd, "rm")) __check(FAT.remove(path))
+        else print(String("unknown command: ") + cmd + " (try help)")
+    }
+}

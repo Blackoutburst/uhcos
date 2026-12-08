@@ -7,3 +7,4 @@
 kernel/freestanding-c-hdrs/include
 -isystem
 kernel/freestanding-cxx-hdrs/include
+-D__UNHOLY__

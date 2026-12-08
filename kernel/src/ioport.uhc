@@ -8,4 +8,22 @@ namespace IOPort {
     U0 out(U16 port, U8 val) {
         asm volatile ("outb %0, %1" : : "a"(val), "Nd"(port))
     }
+
+    U16 in16(U16 port) {
+        U16 v
+        asm volatile ("inw %1, %0" : "=a"(v) : "Nd"(port))
+        return v
+    }
+
+    U0 out16(U16 port, U16 val) {
+        asm volatile ("outw %0, %1" : : "a"(val), "Nd"(port))
+    }
+
+    U0 in16s(U16 port, U16* buf, U32 count) {
+        asm volatile ("rep insw" : "+D"(buf), "+c"(count) : "d"(port) : "memory")
+    }
+
+    U0 out16s(U16 port, const U16* buf, U32 count) {
+        asm volatile ("rep outsw" : "+S"(buf), "+c"(count) : "d"(port) : "memory")
+    }
 }

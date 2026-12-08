@@ -149,7 +149,10 @@ namespace CLI {
             if (e.code == KEY_ENTER) {
                 if (msg[0]) {
                     __append_msg(msg)
+                    U8 line[MSG_LENGTH + 1] = { 0 }
+                    for (I32 i = 0; i < MSG_LENGTH; i++) line[i] = msg[i]
                     __clear_input()
+                    Shell.exec((I8*)line)
                 }
                 
             }

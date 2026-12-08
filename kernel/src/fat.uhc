@@ -1,0 +1,725 @@
+// FAT32 filesystem on top of the ATA driver.
+//
+// - Volume: a whole disk formatted as FAT32 (no partition table, e.g. `mformat -F`),
+//   or the first FAT32 partition (type 0x0B / 0x0C) of an MBR disk.
+// - Names: 8.3 only. Long-name (LFN) entries are skipped when reading, so a file
+//   created by another OS as "Long name.txt" shows up as its short alias "LONGNA~1.TXT".
+//   All-lowercase 8.3 names keep their case (NT case flags, like Linux/mtools).
+// - Paths: absolute or relative to the root, '/' separated, case-insensitive.
+//   "." and ".." are understood.
+// - Only 512-byte sectors. File sizes up to 4 GiB - 1 (FAT32 limit).
+//
+// All functions return 0 (or a byte count) on success, negative on error:
+// ATA_ERR_* from the disk, or FAT_ERR_* below.
+
+#define FAT_ATTR_READONLY 0x01
+#define FAT_ATTR_HIDDEN   0x02
+#define FAT_ATTR_SYSTEM   0x04
+#define FAT_ATTR_VOLUME   0x08
+#define FAT_ATTR_DIR      0x10
+#define FAT_ATTR_ARCHIVE  0x20
+#define FAT_ATTR_LFN      0x0F
+
+#define FAT_ERR_NOT_MOUNTED -10
+#define FAT_ERR_BAD_FS      -11
+#define FAT_ERR_NOT_FOUND   -12
+#define FAT_ERR_NOT_DIR     -13
+#define FAT_ERR_IS_DIR      -14
+#define FAT_ERR_EXISTS      -15
+#define FAT_ERR_BAD_NAME    -16
+#define FAT_ERR_NOT_EMPTY   -17
+#define FAT_ERR_FULL        -18
+#define FAT_ERR_RANGE       -19
+#define FAT_ERR_END         -20
+
+#define FAT_EOC      0x0FFFFFFF
+#define FAT_NO_LBA   0xFFFFFFFF
+// No RTC driver yet: every entry gets 2026-01-01 00:00.
+#define FAT_DATE     (((2026 - 1980) << 9) | (1 << 5) | 1)
+
+namespace FAT {
+    namespace Entry {
+        self {
+            U8 name[13] = { 0 }  // "NAME.EXT", NUL-terminated
+            U8 attr = 0
+            U32 cluster = 0      // first cluster, 0 for an empty file
+            U32 size = 0         // bytes (0 for directories)
+            U32 dirCluster = 0   // directory holding this entry, 0 for the root itself
+            U32 index = 0        // slot of the 8.3 entry in that directory
+            U32 lfnIndex = 0     // first slot of its LFN entries (== index if none)
+        }
+    }
+
+    static U8 mounted = 0
+    static I32 drive = 0
+    static U32 spc = 0           // sectors per cluster
+    static U32 fatLba = 0
+    static U32 fatSize = 0       // sectors per FAT copy
+    static U32 numFats = 0
+    static U32 dataLba = 0
+    static U32 rootCluster = 0
+    static U32 clusterCount = 0
+    static U32 fsInfoLba = 0
+    static U8 fsInfoStale = 0
+    static U32 nextFree = 2
+
+    static U8 sec[512] = { 0 }   // scratch sector for file data
+    static U8 fatBuf[512] = { 0 }
+    static U32 fatBufLba = FAT_NO_LBA
+    static U8 dirBuf[512] = { 0 }
+    static U32 dirBufLba = FAT_NO_LBA
+    static const U8 zero[512] = { 0 }
+
+    // ---- little helpers ----------------------------------------------------
+
+    static U16 __rd16(const U8* p) { return (U16)(p[0] | (p[1] << 8)) }
+    static U32 __rd32(const U8* p) { return (U32)p[0] | ((U32)p[1] << 8) | ((U32)p[2] << 16) | ((U32)p[3] << 24) }
+    static U0 __wr16(U8* p, U16 v) { p[0] = v & 0xFF; p[1] = v >> 8 }
+    static U0 __wr32(U8* p, U32 v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = v >> 24 }
+
+    static U32 __strlen(const I8* s) {
+        U32 n = 0
+        while (s[n]) n++
+        return n
+    }
+
+    static U8 __isEnd(U32 v) { return v < 2 || v >= 0x0FFFFFF8 }
+
+    static U32 __clusterLba(U32 c) { return dataLba + (c - 2) * spc }
+
+    // ---- sector I/O (keeps the FAT / directory caches coherent) -------------
+
+    static I32 __readSec(U32 lba, U8* buf) {
+        return ATA.read(drive, lba, 1, buf)
+    }
+
+    static I32 __writeSec(U32 lba, const U8* buf) {
+        if (lba == dirBufLba && buf != dirBuf) memcpy(dirBuf, buf, 512)
+        if (lba == fatBufLba && buf != fatBuf) memcpy(fatBuf, buf, 512)
+        return ATA.write(drive, lba, 1, buf)
+    }
+
+    // ---- FAT table ---------------------------------------------------------
+
+    static I32 __fatLoad(U32 lba) {
+        if (lba == fatBufLba) return 0
+        I32 r = __readSec(lba, fatBuf)
+        fatBufLba = r ? FAT_NO_LBA : lba
+        return r
+    }
+
+    static I32 __fatGet(U32 c, U32* out) {
+        I32 r = __fatLoad(fatLba + c / 128)
+        if (r) return r
+        *out = __rd32(fatBuf + (c % 128) * 4) & 0x0FFFFFFF
+        return 0
+    }
+
+    static I32 __fatSet(U32 c, U32 v) {
+        U32 lba = fatLba + c / 128
+        I32 r = __fatLoad(lba)
+        if (r) return r
+        U8* p = fatBuf + (c % 128) * 4
+        __wr32(p, (__rd32(p) & 0xF0000000) | (v & 0x0FFFFFFF))
+        for (U32 f = 0; f < numFats; f++) {
+            r = ATA.write(drive, lba + f * fatSize, 1, fatBuf)
+            if (r) return r
+        }
+        return 0
+    }
+
+    // We don't track the free count: mark FSInfo "unknown" before the first change
+    // so other OSes recount instead of trusting a stale value.
+    static I32 __staleFsInfo() {
+        if (fsInfoStale || !fsInfoLba) return 0
+        U8 b[512]
+        I32 r = __readSec(fsInfoLba, b)
+        if (r) return r
+        if (__rd32(b) == 0x41615252 && __rd32(b + 484) == 0x61417272) {
+            __wr32(b + 488, 0xFFFFFFFF)
+            __wr32(b + 492, 0xFFFFFFFF)
+            r = __writeSec(fsInfoLba, b)
+            if (r) return r
+        }
+        fsInfoStale = 1
+        return 0
+    }
+
+    // Allocate a free cluster, append it after `prev` (0 = start a new chain).
+    static I32 __alloc(U32 prev, U8 clear, U32* out) {
+        I32 r = __staleFsInfo()
+        if (r) return r
+        for (U32 i = 0; i < clusterCount; i++) {
+            U32 c = 2 + (nextFree - 2 + i) % clusterCount
+            U32 v
+            r = __fatGet(c, &v)
+            if (r) return r
+            if (v != 0) continue
+
+            r = __fatSet(c, FAT_EOC)
+            if (r) return r
+            if (clear) {
+                for (U32 s = 0; s < spc; s++) {
+                    r = __writeSec(__clusterLba(c) + s, zero)
+                    if (r) return r
+                }
+            }
+            if (prev) {
+                r = __fatSet(prev, c)
+                if (r) return r
+            }
+            nextFree = c + 1 >= clusterCount + 2 ? 2 : c + 1
+            *out = c
+            return 0
+        }
+        return FAT_ERR_FULL
+    }
+
+    static I32 __freeChain(U32 c) {
+        I32 r = __staleFsInfo()
+        if (r) return r
+        for (U32 guard = 0; !__isEnd(c) && guard < clusterCount; guard++) {
+            U32 next
+            r = __fatGet(c, &next)
+            if (r) return r
+            r = __fatSet(c, 0)
+            if (r) return r
+            if (c < nextFree) nextFree = c
+            c = next
+        }
+        return 0
+    }
+
+    static I32 __lastCluster(U32 c, U32* out) {
+        for (U32 guard = 0; guard < clusterCount; guard++) {
+            U32 next
+            I32 r = __fatGet(c, &next)
+            if (r) return r
+            if (__isEnd(next)) { *out = c; return 0 }
+            c = next
+        }
+        return FAT_ERR_BAD_FS
+    }
+
+    // ---- directory entries -------------------------------------------------
+
+    // Point *e at slot `idx` of directory `dirClus` (loaded in dirBuf).
+    static I32 __slot(U32 dirClus, U32 idx, U8** e, U32* lbaOut) {
+        if (dirClus == 0) dirClus = rootCluster
+        U32 perCluster = spc * 16
+        U32 c = dirClus
+        for (U32 i = 0; i < idx / perCluster; i++) {
+            U32 next
+            I32 r = __fatGet(c, &next)
+            if (r) return r
+            if (__isEnd(next)) return FAT_ERR_END
+            c = next
+        }
+        U32 inCluster = idx % perCluster
+        U32 lba = __clusterLba(c) + inCluster / 16
+        if (lba != dirBufLba) {
+            I32 r = __readSec(lba, dirBuf)
+            if (r) { dirBufLba = FAT_NO_LBA; return r }
+            dirBufLba = lba
+        }
+        *e = dirBuf + (inCluster % 16) * 32
+        if (lbaOut) *lbaOut = lba
+        return 0
+    }
+
+    static U8 __lower(U8 c) { return c >= 'A' && c <= 'Z' ? c + 32 : c }
+
+    static U0 __parse(const U8* e, Entry* out) {
+        U8 lowBase = e[12] & 0x08
+        U8 lowExt = e[12] & 0x10
+        I32 n = 0
+        for (I32 i = 0; i < 8; i++) {
+            if (e[i] == ' ') break
+            U8 c = (i == 0 && e[0] == 0x05) ? 0xE5 : e[i]
+            out->name[n++] = lowBase ? __lower(c) : c
+        }
+        if (e[8] != ' ') {
+            out->name[n++] = '.'
+            for (I32 i = 8; i < 11 && e[i] != ' '; i++) out->name[n++] = lowExt ? __lower(e[i]) : e[i]
+        }
+        out->name[n] = 0
+        out->attr = e[11]
+        out->cluster = ((U32)__rd16(e + 20) << 16) | __rd16(e + 26)
+        out->size = __rd32(e + 28)
+    }
+
+    // Find the entry named `name11` (8.3, space padded) or, if name11 is null,
+    // the `want`-th visible entry ("." / ".." and the volume label are hidden).
+    static I32 __scan(U32 dirClus, const U8* name11, U32 want, Entry* out) {
+        if (dirClus == 0) dirClus = rootCluster
+        U32 seen = 0
+        U32 lfnStart = 0
+        U8 inLfn = 0
+        I32 missing = name11 ? FAT_ERR_NOT_FOUND : FAT_ERR_END
+
+        for (U32 idx = 0; ; idx++) {
+            U8* e
+            I32 r = __slot(dirClus, idx, &e, nullptr)
+            if (r == FAT_ERR_END) return missing
+            if (r) return r
+            if (e[0] == 0x00) return missing
+            if (e[0] == 0xE5) { inLfn = 0; continue }
+            if ((e[11] & 0x3F) == FAT_ATTR_LFN) {
+                if (!inLfn) { inLfn = 1; lfnStart = idx }
+                continue
+            }
+            U32 first = inLfn ? lfnStart : idx
+            inLfn = 0
+            if (e[11] & FAT_ATTR_VOLUME) continue
+
+            U8 hit = 0
+            if (name11) hit = memcmp(e, name11, 11) == 0
+            else if (e[0] != '.') hit = seen++ == want
+
+            if (hit) {
+                __parse(e, out)
+                out->dirCluster = dirClus
+                out->index = idx
+                out->lfnIndex = first
+                return 0
+            }
+        }
+    }
+
+    static I32 __addEntry(U32 dirClus, const U8* raw, Entry* out) {
+        if (dirClus == 0) dirClus = rootCluster
+        for (U32 idx = 0; ; idx++) {
+            U8* e
+            U32 lba
+            I32 r = __slot(dirClus, idx, &e, &lba)
+            if (r == FAT_ERR_END) {
+                U32 last, fresh
+                r = __lastCluster(dirClus, &last)
+                if (r) return r
+                r = __alloc(last, 1, &fresh)
+                if (r) return r
+                r = __slot(dirClus, idx, &e, &lba)
+            }
+            if (r) return r
+            if (e[0] != 0x00 && e[0] != 0xE5) continue
+
+            memcpy(e, raw, 32)
+            r = __writeSec(lba, dirBuf)
+            if (r) return r
+            if (out) {
+                __parse(raw, out)
+                out->dirCluster = dirClus
+                out->index = idx
+                out->lfnIndex = idx
+            }
+            return 0
+        }
+    }
+
+    static I32 __updateEntry(Entry* f) {
+        U8* e
+        U32 lba
+        I32 r = __slot(f->dirCluster, f->index, &e, &lba)
+        if (r) return r
+        __wr16(e + 20, f->cluster >> 16)
+        __wr16(e + 26, f->cluster & 0xFFFF)
+        __wr32(e + 28, f->size)
+        __wr16(e + 22, 0)
+        __wr16(e + 24, FAT_DATE)
+        return __writeSec(lba, dirBuf)
+    }
+
+    static U0 __rawEntry(U8* raw, const U8* name11, U8 attr, U8 caseFlags, U32 cluster) {
+        memset(raw, 0, 32)
+        memcpy(raw, name11, 11)
+        raw[11] = attr
+        raw[12] = caseFlags
+        __wr16(raw + 16, FAT_DATE)
+        __wr16(raw + 18, FAT_DATE)
+        __wr16(raw + 24, FAT_DATE)
+        __wr16(raw + 20, cluster >> 16)
+        __wr16(raw + 26, cluster & 0xFFFF)
+    }
+
+    // ---- names and paths ---------------------------------------------------
+
+    static U8 __validChar(U8 c) {
+        if (c >= 'A' && c <= 'Z') return 1
+        if (c >= '0' && c <= '9') return 1
+        const I8* extra = "!#$%&'()-@^_`{}~"
+        for (I32 i = 0; extra[i]; i++) if ((U8)extra[i] == c) return 1
+        return 0
+    }
+
+    static I32 __toName11(const I8* s, U32 len, U8* out, U8* caseFlags) {
+        memset(out, ' ', 11)
+        *caseFlags = 0
+        I32 dot = -1
+        for (U32 i = 0; i < len; i++) if (s[i] == '.') dot = (I32)i
+        U32 baseLen = dot < 0 ? len : (U32)dot
+        U32 extLen = dot < 0 ? 0 : len - (U32)dot - 1
+        if (baseLen == 0 || baseLen > 8 || extLen > 3) return FAT_ERR_BAD_NAME
+        if (dot >= 0 && extLen == 0) return FAT_ERR_BAD_NAME
+
+        U8 upper[2] = { 0 }
+        U8 lower[2] = { 0 }
+        for (U32 i = 0; i < len; i++) {
+            if ((I32)i == dot) continue
+            I32 part = (I32)i < dot || dot < 0 ? 0 : 1
+            U8 c = (U8)s[i]
+            if (c >= 'a' && c <= 'z') { lower[part] = 1; c -= 32 }
+            else if (c >= 'A' && c <= 'Z') upper[part] = 1
+            else if (!__validChar(c)) return FAT_ERR_BAD_NAME
+            out[part == 0 ? i : 8 + i - (U32)dot - 1] = c
+        }
+        if (lower[0] && !upper[0]) *caseFlags |= 0x08
+        if (lower[1] && !upper[1]) *caseFlags |= 0x10
+        return 0
+    }
+
+    static U0 __root(Entry* out) {
+        memset(out, 0, sizeof(Entry))
+        out->name[0] = '/'
+        out->attr = FAT_ATTR_DIR
+        out->cluster = rootCluster
+    }
+
+    static U8 __isRoot(const Entry* e) { return e->dirCluster == 0 }
+
+    static I32 __resolve(const I8* path, U32 len, Entry* out) {
+        __root(out)
+        U32 i = 0
+        while (i < len) {
+            while (i < len && path[i] == '/') i++
+            if (i >= len) break
+            U32 start = i
+            while (i < len && path[i] != '/') i++
+            U32 clen = i - start
+            const I8* comp = path + start
+
+            if (!(out->attr & FAT_ATTR_DIR)) return FAT_ERR_NOT_DIR
+            if (clen == 1 && comp[0] == '.') continue
+
+            U8 name11[11]
+            U8 caseFlags = 0
+            if (clen == 2 && comp[0] == '.' && comp[1] == '.') {
+                if (__isRoot(out)) continue
+                memcpy(name11, "..         ", 11)
+            } else {
+                I32 r = __toName11(comp, clen, name11, &caseFlags)
+                if (r) return r
+            }
+
+            Entry next
+            I32 r = __scan(out->cluster, name11, 0, &next)
+            if (r) return r
+            // ".." of a first-level directory stores cluster 0 for the root.
+            if ((next.attr & FAT_ATTR_DIR) && (next.cluster == 0 || next.cluster == rootCluster)) __root(&next)
+            *out = next
+        }
+        return 0
+    }
+
+    // Split "a/b/name" into the resolved parent directory and "name" as 8.3.
+    static I32 __splitParent(const I8* path, Entry* parent, U8* name11, U8* caseFlags) {
+        U32 len = __strlen(path)
+        while (len > 0 && path[len - 1] == '/') len--
+        U32 s = len
+        while (s > 0 && path[s - 1] != '/') s--
+        if (s == len) return FAT_ERR_BAD_NAME
+        I32 r = __toName11(path + s, len - s, name11, caseFlags)
+        if (r) return r
+        r = __resolve(path, s, parent)
+        if (r) return r
+        if (!(parent->attr & FAT_ATTR_DIR)) return FAT_ERR_NOT_DIR
+        return 0
+    }
+
+    // ---- public API --------------------------------------------------------
+
+    static U8 __isFat32Vbr(const U8* b) {
+        return (b[0] == 0xEB || b[0] == 0xE9) &&
+               b[510] == 0x55 && b[511] == 0xAA &&
+               __rd16(b + 11) == 512 &&
+               __rd16(b + 22) == 0 &&
+               __rd32(b + 36) != 0 &&
+               memcmp(b + 82, "FAT32", 5) == 0
+    }
+
+    I32 mount(I32 drv) {
+        mounted = 0
+        drive = drv
+        fatBufLba = FAT_NO_LBA
+        dirBufLba = FAT_NO_LBA
+        fsInfoStale = 0
+        if (!ATA.isPresent(drv)) return ATA_ERR_NO_DRIVE
+
+        I32 r = __readSec(0, sec)
+        if (r) return r
+        if (sec[510] != 0x55 || sec[511] != 0xAA) return FAT_ERR_BAD_FS
+
+        U32 partLba = 0
+        if (!__isFat32Vbr(sec)) {
+            U8 found = 0
+            for (I32 p = 0; p < 4 && !found; p++) {
+                const U8* pe = sec + 446 + p * 16
+                if (pe[4] == 0x0B || pe[4] == 0x0C) {
+                    partLba = __rd32(pe + 8)
+                    found = 1
+                }
+            }
+            if (!found) return FAT_ERR_BAD_FS
+            r = __readSec(partLba, sec)
+            if (r) return r
+            if (!__isFat32Vbr(sec)) return FAT_ERR_BAD_FS
+        }
+
+        spc = sec[13]
+        U32 reserved = __rd16(sec + 14)
+        numFats = sec[16]
+        U32 total = __rd16(sec + 19) ? __rd16(sec + 19) : __rd32(sec + 32)
+        fatSize = __rd32(sec + 36)
+        rootCluster = __rd32(sec + 44)
+        U32 fsInfo = __rd16(sec + 48)
+
+        if (spc == 0 || (spc & (spc - 1)) || numFats == 0 || reserved == 0) return FAT_ERR_BAD_FS
+
+        fatLba = partLba + reserved
+        dataLba = fatLba + numFats * fatSize
+        U32 meta = reserved + numFats * fatSize
+        if (total <= meta) return FAT_ERR_BAD_FS
+        clusterCount = (total - meta) / spc
+        if (clusterCount > fatSize * 128 - 2) clusterCount = fatSize * 128 - 2
+        if (rootCluster < 2 || rootCluster >= clusterCount + 2) return FAT_ERR_BAD_FS
+        fsInfoLba = (fsInfo != 0 && fsInfo != 0xFFFF) ? partLba + fsInfo : 0
+        nextFree = 2
+
+        mounted = 1
+        return 0
+    }
+
+    U8 isMounted() { return mounted }
+
+    I32 stat(const I8* path, Entry* out) {
+        if (!mounted) return FAT_ERR_NOT_MOUNTED
+        return __resolve(path, __strlen(path), out)
+    }
+
+    // Entry number `index` of directory `path`; FAT_ERR_END past the last one.
+    I32 readDir(const I8* path, U32 index, Entry* out) {
+        Entry dir
+        I32 r = stat(path, &dir)
+        if (r) return r
+        if (!(dir.attr & FAT_ATTR_DIR)) return FAT_ERR_NOT_DIR
+        return __scan(dir.cluster, nullptr, index, out)
+    }
+
+    // Read up to `len` bytes at `offset`. Returns bytes read (0 at end of file).
+    I64 read(const I8* path, U32 offset, U8* buf, U32 len) {
+        Entry f
+        I32 r = stat(path, &f)
+        if (r) return r
+        if (f.attr & FAT_ATTR_DIR) return FAT_ERR_IS_DIR
+        if (offset >= f.size) return 0
+        if (len > f.size - offset) len = f.size - offset
+
+        U32 clusterBytes = spc * 512
+        U32 c = f.cluster
+        for (U32 i = 0; i < offset / clusterBytes; i++) {
+            r = __fatGet(c, &c)
+            if (r) return r
+            if (__isEnd(c)) return FAT_ERR_BAD_FS
+        }
+
+        U32 done = 0
+        U32 pos = offset
+        while (done < len) {
+            if (__isEnd(c)) return FAT_ERR_BAD_FS
+            U32 inCluster = pos % clusterBytes
+            U32 inSec = inCluster % 512
+            U32 lba = __clusterLba(c) + inCluster / 512
+            U32 n = 512 - inSec
+            if (n > len - done) n = len - done
+
+            if (n == 512) {
+                r = __readSec(lba, buf + done)
+                if (r) return r
+            } else {
+                r = __readSec(lba, sec)
+                if (r) return r
+                memcpy(buf + done, sec + inSec, n)
+            }
+            done += n
+            pos += n
+            if (pos % clusterBytes == 0 && done < len) {
+                r = __fatGet(c, &c)
+                if (r) return r
+            }
+        }
+        return done
+    }
+
+    // Write `len` bytes at `offset` (<= file size), growing the file as needed.
+    // The file must exist (see create / writeFile). Returns bytes written.
+    I64 write(const I8* path, U32 offset, const U8* buf, U32 len) {
+        Entry f
+        I32 r = stat(path, &f)
+        if (r) return r
+        if (f.attr & FAT_ATTR_DIR) return FAT_ERR_IS_DIR
+        if (offset > f.size) return FAT_ERR_RANGE
+        if ((U64)offset + len > 0xFFFFFFFF) return FAT_ERR_RANGE
+        if (len == 0) return 0
+
+        if (f.cluster == 0) {
+            r = __alloc(0, 0, &f.cluster)
+            if (r) return r
+            r = __updateEntry(&f)
+            if (r) return r
+        }
+
+        U32 clusterBytes = spc * 512
+        U32 c = f.cluster
+        for (U32 i = 0; i < offset / clusterBytes; i++) {
+            U32 next
+            r = __fatGet(c, &next)
+            if (r) return r
+            if (__isEnd(next)) {
+                r = __alloc(c, 0, &next)
+                if (r) return r
+            }
+            c = next
+        }
+
+        U32 done = 0
+        U32 pos = offset
+        while (done < len) {
+            U32 inCluster = pos % clusterBytes
+            U32 inSec = inCluster % 512
+            U32 lba = __clusterLba(c) + inCluster / 512
+            U32 n = 512 - inSec
+            if (n > len - done) n = len - done
+
+            if (n == 512) {
+                r = __writeSec(lba, buf + done)
+            } else {
+                r = __readSec(lba, sec)
+                if (r) return r
+                memcpy(sec + inSec, buf + done, n)
+                r = __writeSec(lba, sec)
+            }
+            if (r) return r
+            done += n
+            pos += n
+
+            if (pos % clusterBytes == 0 && done < len) {
+                U32 next
+                r = __fatGet(c, &next)
+                if (r) return r
+                if (__isEnd(next)) {
+                    r = __alloc(c, 0, &next)
+                    if (r) return r
+                }
+                c = next
+            }
+        }
+
+        if (pos > f.size) f.size = pos
+        r = __updateEntry(&f)
+        if (r) return r
+        return done
+    }
+
+    // Create an empty file. FAT_ERR_EXISTS if something has that name.
+    I32 create(const I8* path) {
+        if (!mounted) return FAT_ERR_NOT_MOUNTED
+        Entry parent, existing
+        U8 name11[11]
+        U8 caseFlags
+        I32 r = __splitParent(path, &parent, name11, &caseFlags)
+        if (r) return r
+        r = __scan(parent.cluster, name11, 0, &existing)
+        if (r == 0) return FAT_ERR_EXISTS
+        if (r != FAT_ERR_NOT_FOUND) return r
+
+        U8 raw[32]
+        __rawEntry(raw, name11, FAT_ATTR_ARCHIVE, caseFlags, 0)
+        return __addEntry(parent.cluster, raw, nullptr)
+    }
+
+    // Cut a file down to 0 bytes and release its clusters.
+    I32 truncate(const I8* path) {
+        Entry f
+        I32 r = stat(path, &f)
+        if (r) return r
+        if (f.attr & FAT_ATTR_DIR) return FAT_ERR_IS_DIR
+        U32 c = f.cluster
+        f.cluster = 0
+        f.size = 0
+        r = __updateEntry(&f)
+        if (r) return r
+        return __freeChain(c)
+    }
+
+    // Replace the whole content of `path`, creating the file if needed.
+    I64 writeFile(const I8* path, const U8* buf, U32 len) {
+        I32 r = create(path)
+        if (r && r != FAT_ERR_EXISTS) return r
+        r = truncate(path)
+        if (r) return r
+        return write(path, 0, buf, len)
+    }
+
+    I32 mkdir(const I8* path) {
+        if (!mounted) return FAT_ERR_NOT_MOUNTED
+        Entry parent, existing
+        U8 name11[11]
+        U8 caseFlags
+        I32 r = __splitParent(path, &parent, name11, &caseFlags)
+        if (r) return r
+        r = __scan(parent.cluster, name11, 0, &existing)
+        if (r == 0) return FAT_ERR_EXISTS
+        if (r != FAT_ERR_NOT_FOUND) return r
+
+        U32 c
+        r = __alloc(0, 1, &c)
+        if (r) return r
+
+        // "." and ".." go in the first sector of the new (zeroed) cluster.
+        U8 b[512] = { 0 }
+        __rawEntry(b, (const U8*)".          ", FAT_ATTR_DIR, 0, c)
+        __rawEntry(b + 32, (const U8*)"..         ", FAT_ATTR_DIR, 0, __isRoot(&parent) ? 0 : parent.cluster)
+        r = __writeSec(__clusterLba(c), b)
+        if (r) { __freeChain(c); return r }
+
+        U8 raw[32]
+        __rawEntry(raw, name11, FAT_ATTR_DIR, caseFlags, c)
+        r = __addEntry(parent.cluster, raw, nullptr)
+        if (r) { __freeChain(c); return r }
+        return 0
+    }
+
+    // Delete a file, or an empty directory.
+    I32 remove(const I8* path) {
+        Entry f, child
+        I32 r = stat(path, &f)
+        if (r) return r
+        if (__isRoot(&f) || f.name[0] == '.') return FAT_ERR_BAD_NAME
+        if (f.attr & FAT_ATTR_DIR) {
+            r = __scan(f.cluster, nullptr, 0, &child)
+            if (r == 0) return FAT_ERR_NOT_EMPTY
+            if (r != FAT_ERR_END) return r
+        }
+
+        // Mark the 8.3 entry and its LFN entries as deleted.
+        for (U32 i = f.lfnIndex; i <= f.index; i++) {
+            U8* e
+            U32 lba
+            r = __slot(f.dirCluster, i, &e, &lba)
+            if (r) return r
+            e[0] = 0xE5
+            r = __writeSec(lba, dirBuf)
+            if (r) return r
+        }
+        return __freeChain(f.cluster)
+    }
+}

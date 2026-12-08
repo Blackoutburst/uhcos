@@ -22,6 +22,15 @@ ifeq ($(ARCH),x86_64)
     #    -device usb-kbd \
     #    -device usb-mouse
     QEMU_CPU :=
+    # Persistent FAT32 data disk on a legacy IDE controller (q35 only has
+    # AHCI, which the ATA PIO driver can't talk to). Created once, never
+    # deleted by clean: delete data.img yourself to start from scratch.
+    DATA_IMG := data.img
+    DATA_SIZE := 64
+    QEMU_DATA_DISK := \
+        -device piix3-ide,id=ide \
+        -drive id=data,file=$(DATA_IMG),format=raw,if=none \
+        -device ide-hd,drive=data,bus=ide.0
 else
     QEMU_MACHINE := -M virt
     ifeq ($(ARCH),aarch64)
@@ -44,6 +53,7 @@ override QEMUFLAGS := \
     $(QEMU_MACHINE) \
     $(QEMU_CPU) \
     $(QEMU_DEVICES) \
+    $(QEMU_DATA_DISK) \
     $(QEMUFLAGS)
 override QEMU_UEFI_FW := \
     -drive if=pflash,unit=0,format=raw,file=edk2-ovmf-bins/ovmf-code-$(ARCH).fd,readonly=on
@@ -101,14 +111,14 @@ all: $(IMAGE_NAME).iso
 all-hdd: $(IMAGE_NAME).hdd
 
 .PHONY: run
-run: edk2-ovmf-bins $(IMAGE_NAME).iso
+run: edk2-ovmf-bins $(IMAGE_NAME).iso | $(DATA_IMG)
 	qemu-system-$(ARCH) \
 		-cdrom $(IMAGE_NAME).iso \
 		$(QEMUFLAGS) \
 		$(QEMU_UEFI_FW)
 
 .PHONY: run-hdd
-run-hdd: edk2-ovmf-bins $(IMAGE_NAME).hdd
+run-hdd: edk2-ovmf-bins $(IMAGE_NAME).hdd | $(DATA_IMG)
 	qemu-system-$(ARCH) \
 		-hda $(IMAGE_NAME).hdd \
 		$(QEMUFLAGS) \
@@ -116,17 +126,21 @@ run-hdd: edk2-ovmf-bins $(IMAGE_NAME).hdd
 
 ifeq ($(ARCH),x86_64)
 .PHONY: run-bios
-run-bios: $(IMAGE_NAME).iso
+run-bios: $(IMAGE_NAME).iso | $(DATA_IMG)
 	qemu-system-$(ARCH) \
 		-cdrom $(IMAGE_NAME).iso \
 		-boot d \
 		$(QEMUFLAGS)
 
 .PHONY: run-hdd-bios
-run-hdd-bios: $(IMAGE_NAME).hdd
+run-hdd-bios: $(IMAGE_NAME).hdd | $(DATA_IMG)
 	qemu-system-$(ARCH) \
 		-hda $(IMAGE_NAME).hdd \
 		$(QEMUFLAGS)
+
+$(DATA_IMG):
+	dd if=/dev/zero of=$(DATA_IMG) bs=1M count=$(DATA_SIZE)
+	mformat -i $(DATA_IMG) -F -v DATA ::
 endif
 
 .INTERMEDIATE: edk2-ovmf-bins.tar.gz

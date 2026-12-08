@@ -2,16 +2,13 @@ I32 main() {
 
     CLI.__init()
 
-    {
-        Vector4 a = { 0, 1, 2, 3 }
-        String test = "TEST"
-        String s = "AAA"
-        s += test + ' ' + 4 + " || " + 0.4f + '/' + a
-        print(s)
+    ATA.__init()
+    I32 fsDrive = -1
+    for (I32 d = 0; d < 4 && fsDrive < 0; d++) {
+        if (ATA.isPresent(d) && FAT.mount(d) == 0) fsDrive = d
     }
-
-    String leak = itoa(Heap.getUsed())
-    print("LEAKED: " + leak)
+    if (fsDrive < 0) print("no FAT32 disk found")
+    else print(String("FAT32 mounted on drive ") + fsDrive)
 
     while (1) {
         Keyboard.__begin()

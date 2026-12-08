@@ -52,13 +52,13 @@ ifeq ($(TOOLCHAIN),llvm)
 endif
 
 # User controllable C flags.
-CFLAGS := -g -O2 -pipe
+CFLAGS := -g -O2 -pipe -D__UNHOLY__
 
 # User controllable C++ flags. We default to same as C flags.
 CXXFLAGS := $(CFLAGS)
 
 # User controllable C/C++ preprocessor flags. We set none by default.
-CPPFLAGS :=
+CPPFLAGS := -D__UNHOLY__
 
 ifeq ($(ARCH),x86_64)
     # User controllable nasm flags.
