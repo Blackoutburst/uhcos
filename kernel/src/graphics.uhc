@@ -1,10 +1,41 @@
 #include <limine.h>
 
+extern "C" const U8 ascii_bmp[]
+
 namespace Graphics {
     static limine_framebuffer* fb
+    static U32* backBuffer = nullptr 
+    static Vector3 clearColor = { 0, 0, 0 }
 
     U0 __init(limine_framebuffer* framebuffer) {
         fb = framebuffer
+        backBuffer = (U32*)malloc(fb->width * fb->height * sizeof(U32))
+        memset(backBuffer, 0, fb->width * fb->height * sizeof(U32))
+        
+        Font.__init()
+    }
+
+    U32* __line(I32 y) {
+        return backBuffer + (U64)y * fb->width
+    }
+
+    U0 setClearColor(Vector3<I32> color) {
+        clearColor.set(color.x, color.y, color.z)
+    }
+
+    U0 clear() {
+        U32 color = __pixel(clearColor.x, clearColor.y, clearColor.z)
+        U32* dst = backBuffer
+        U64 count = fb->width * fb->height
+        asm volatile ("rep stosl" : "+D"(dst), "+c"(count) : "a"(color) : "memory")
+    }
+
+    U0 swap() {
+        for (U64 y = 0; y < fb->height; y++) {
+            U8* screenLine = (U8*)fb->address + y * fb->pitch
+            U32* backLine = backBuffer + y * fb->width
+            memcpy(screenLine, backLine, fb->width * sizeof(U32))
+        }
     }
 
     I32 __channel(U8 value, U8 mask_size, U8 mask_shift) {
@@ -18,134 +49,170 @@ namespace Graphics {
             | __channel(blue, fb->blue_mask_size, fb->blue_mask_shift)
     }
 
-    U32 __read32(const U8* p) {
-        return (U32)p[0] | ((U32)p[1] << 8) | ((U32)p[2] << 16) | ((U32)p[3] << 24)
+    U0 __putPixel(I32 x, I32 y, U32 color) {
+        if (x < 0 || y < 0 || x >= (I32)fb->width || y >= (I32)fb->height) return
+
+        __line(y)[x] = color
     }
 
-    U32* loadImage(const U8* data, U32* outWidth, U32* outHeight) {
-        if (data[0] != 0x42 || data[1] != 0x4d) return nullptr
-
-        U32 offset = __read32(data + 10)
-        I32 width = (I32)__read32(data + 18)
-        I32 height = (I32)__read32(data + 22)
-        U32 bpp = data[28] | (data[29] << 8)
-        U32 compression = __read32(data + 30)
-
-        if (compression != 0 && !(compression == 3 && bpp == 32)) return nullptr
-        if (bpp != 24 && bpp != 32) return nullptr
-        if (width <= 0 || height == 0) return nullptr
-
-        U8 topDown = height < 0
-        if (topDown) height = -height
-
-        U32 bytesPerPixel = bpp / 8
-        U32 rowSize = (width * bytesPerPixel + 3) & ~3u
-
-        U32* pixels = (U32*)malloc((U64)width * height * sizeof(U32))
-        if (pixels == nullptr) return nullptr
-
-        for (I32 y = 0; y < height; y++) {
-            I32 srcRow = topDown ? y : height - 1 - y
-            const U8* row = data + offset + (U64)srcRow * rowSize
-
-            for (I32 x = 0; x < width; x++) {
-                const U8* p = row + x * bytesPerPixel
-                pixels[y * width + x] = __pixel(p[2], p[1], p[0])
-            }
-        }
-
-        *outWidth = width
-        *outHeight = height
-        return pixels
+    U0 __putPixel(I32 x, I32 y, U8 r, U8 g, U8 b) {
+        __putPixel(x, y, __pixel(r, g, b))
     }
 
-    U0 bmpSize(const U8* data, U32* outWidth, U32* outHeight) {
-        *outWidth = 0
-        *outHeight = 0
-        if (data[0] != 0x42 || data[1] != 0x4d) return
-        I32 width = (I32)__read32(data + 18)
-        I32 height = (I32)__read32(data + 22)
-        U32 bpp = data[28] | (data[29] << 8)
-        U32 compression = __read32(data + 30)
-        if (compression != 0 && !(compression == 3 && bpp == 32)) return
-        if (bpp != 24 && bpp != 32) return
-        if (width <= 0 || height == 0) return
-        *outWidth = width
-        *outHeight = height < 0 ? -height : height
-    }
-
-    U0 drawBmp(const U8* data, I32 x, I32 y) {
-        U32 w = 0
-        U32 h = 0
-        bmpSize(data, &w, &h)
-        if (w == 0) return
-
-        U32 offset = __read32(data + 10)
-        U8 topDown = (I32)__read32(data + 22) < 0
-        U32 bytesPerPixel = (data[28] | (data[29] << 8)) / 8
-        U32 rowSize = (w * bytesPerPixel + 3) & ~3u
-
-        for (I32 yo = 0; yo < (I32)h; yo++) {
-            I32 sy = y + yo
-            if (sy < 0 || sy >= (I32)fb->height) continue
-            I32 srcRow = topDown ? yo : (I32)h - 1 - yo
-            const U8* row = data + offset + (U64)srcRow * rowSize
-            U32* dst = (U32*)((U8*)fb->address + (U64)sy * fb->pitch)
-
-            for (I32 xo = 0; xo < (I32)w; xo++) {
-                I32 sx = x + xo
-                if (sx < 0 || sx >= (I32)fb->width) continue
-                const U8* p = row + xo * bytesPerPixel
-                dst[sx] = __pixel(p[2], p[1], p[0])
-            }
-        }
-    }
-
-    U0 drawImage(U32* data, I32 x, I32 y, I32 w, I32 h) {
+    U0 quad(I32 x, I32 y, I32 w, I32 h, Vector3<I32> color) {
         I32 x0 = x < 0 ? 0 : x
         I32 y0 = y < 0 ? 0 : y
         I32 x1 = x + w > (I32)fb->width  ? (I32)fb->width  : x + w
         I32 y1 = y + h > (I32)fb->height ? (I32)fb->height : y + h
         if (x0 >= x1 || y0 >= y1) return
 
-        I32 count = x1 - x0
-        U32* src = data + (y0 - y) * w + (x0 - x)
-        U32* dst = (U32*)((U8*)fb->address + y0 * fb->pitch) + x0
-
+        U32 pcolor = __pixel(color.x, color.y, color.z)
         for (I32 yo = y0; yo < y1; yo++) {
-            memcpy(dst, src, count * sizeof(U32))
-            src += w
-            dst = (U32*)((U8*)dst + fb->pitch)
+            U32* row = __line(yo)
+            for (I32 xo = x0; xo < x1; xo++) row[xo] = pcolor
         }
     }
 
-    U0 quad(I32 x, I32 y, I32 w, I32 h, U8 r, U8 g, U8 b) {
-        I32 x0 = x < 0 ? 0 : x
-        I32 y0 = y < 0 ? 0 : y
-        I32 x1 = x + w > (I32)fb->width  ? (I32)fb->width  : x + w
-        I32 y1 = y + h > (I32)fb->height ? (I32)fb->height : y + h
-        if (x0 >= x1 || y0 >= y1) return
-
-        U32 color = __pixel(r, g, b)
-        I32 count = x1 - x0
-        U32* row = (U32*)((U8*)fb->address + y0 * fb->pitch) + x0
-
-        for (I32 yo = y0; yo < y1; yo++) {
-            for (I32 i = 0; i < count; i++) row[i] = color
-            row = (U32*)((U8*)row + fb->pitch)
-        }
-    }
-
-    U0 font(U8 buff[], I32 x, I32 y, I32 scale) {
-        for (I32 i = 0; i < 25; i++) {
-            I32 xo = (i % 5 * scale)
-            I32 yo = (i / 5 * scale)
-            buff[i] ? quad(x + xo, y + yo, scale, scale, 255, 255, 255) : quad(x + xo, y + yo, scale, scale, 0, 0, 0)
-        }
-    }
-    
     U0 framebufferSize(U64* framebufferSize) {
         framebufferSize[0] = fb->width
         framebufferSize[1] = fb->height
+    }
+
+    namespace BmpImage {
+        U32 __read32(const U8* p) {
+            return (U32)p[0] | ((U32)p[1] << 8) | ((U32)p[2] << 16) | ((U32)p[3] << 24)
+        }
+
+        U0 size(const U8* data, U32* outWidth, U32* outHeight) {
+            *outWidth = 0
+            *outHeight = 0
+            if (data[0] != 0x42 || data[1] != 0x4d) return
+            I32 width = (I32)__read32(data + 18)
+            I32 height = (I32)__read32(data + 22)
+            U32 bpp = data[28] | (data[29] << 8)
+            U32 compression = __read32(data + 30)
+            if (compression != 0 && !(compression == 3 && bpp == 32)) return
+            if (bpp != 24 && bpp != 32) return
+            if (width <= 0 || height == 0) return
+            *outWidth = width
+            *outHeight = height < 0 ? -height : height
+        }
+
+        U0 draw(const U8* data, I32 x, I32 y) {
+            U32 w = 0
+            U32 h = 0
+            size(data, &w, &h)
+            if (w == 0) return
+
+            U32 offset = __read32(data + 10)
+            U8 topDown = (I32)__read32(data + 22) < 0
+            U32 bytesPerPixel = (data[28] | (data[29] << 8)) / 8
+            U32 rowSize = (w * bytesPerPixel + 3) & ~3u
+
+            for (I32 yo = 0; yo < (I32)h; yo++) {
+                I32 sy = y + yo
+                if (sy < 0 || sy >= (I32)fb->height) continue
+                I32 srcRow = topDown ? yo : (I32)h - 1 - yo
+                const U8* row = data + offset + (U64)srcRow * rowSize
+                U32* dst = Graphics.__line(sy)
+
+                for (I32 xo = 0; xo < (I32)w; xo++) {
+                    I32 sx = x + xo
+                    if (sx < 0 || sx >= (I32)fb->width) continue
+                    const U8* p = row + xo * bytesPerPixel
+                    dst[sx] = __pixel(p[2], p[1], p[0])
+                }
+            }
+        }
+    }
+
+    namespace Font {
+        static U32 ascii_width = 0
+        static U32 ascii_height = 0
+    
+        U0 __init() {
+            Graphics.BmpImage.size(ascii_bmp, &ascii_width, &ascii_height)
+        }
+    
+        U0 systemFont(U8 buff[], I32 x, I32 y, I32 scale) {
+            for (I32 i = 0; i < 25; i++) {
+                I32 xo = (i % 5 * scale)
+                I32 yo = (i / 5 * scale)
+                buff[i] ? quad(x + xo, y + yo, scale, scale, {255}) : quad(x + xo, y + yo, scale, scale, {0})
+            }
+        }
+
+        I32 __fontPixelSet(U8 c, I32 px, I32 py) {
+            U32 cw = ascii_width / 16
+            U32 ch = ascii_height / 16
+
+            U32 cPerRow = 16
+            U32 cPerCol = 16
+
+            I32 cx = (c % cPerRow) * cw
+            I32 cy = (c / cPerCol) * ch
+
+            I32 ppx = cx + px
+            I32 ppy = cy + py
+
+            if (ppx >= (I32)ascii_width || ppy >= (I32)ascii_height) return 0
+
+            ppy = ascii_height - 1 - ppy
+
+            I32 bpp = 4
+            I32 rowSize = ((ascii_width * bpp + 3) / 4) * 4
+            I32 po = Graphics.BmpImage.__read32(ascii_bmp + 10) + ppy * rowSize + ppx * bpp
+
+            U8 r = ascii_bmp[po]
+            U8 g = ascii_bmp[po + 1]
+            U8 b = ascii_bmp[po + 2]
+            U8 a = ascii_bmp[po + 3]
+
+            return (a > 0 && (r > 0 || g > 0 || b > 0))
+        }
+
+        F32 textHeight(String str, F32 scale) {
+            U32 ch = ascii_height / 16
+            return ch * scale
+        }
+
+        I32 advance(F32 scale, I32 spacing) {
+            U32 cw = ascii_width / 16
+            return (I32)(cw * scale + (spacing - 24) * scale)
+        }
+
+        F32 textWidth(String str, F32 scale, I32 spacing) {
+            return str.length * advance(scale, spacing)
+        }
+
+        U0 text(String str, I32 x, I32 y, F32 scale, Vector3<I32> color, I32 spacing) {
+            I32 step = advance(scale, spacing)
+            for (I32 i = 0; str[i]; i++) {
+                font(str[i], x + i * step, y, scale, color)
+            }
+        }
+
+        U0 font(U8 c, I32 x, I32 y, F32 scale, Vector3<I32> color) {
+            if (scale <= 0.0f) return
+
+            U32 cw = ascii_width / 16
+            U32 ch = ascii_height / 16
+            
+            I32 scw = cw * scale
+            I32 sch = ch * scale
+
+            U32 pcolor = __pixel(color.x, color.y, color.z)
+
+            for (I32 py = 0; py < sch; py++) {
+                for (I32 px = 0; px < scw; px++) {
+                    I32 srcPx = (I32)(px / scale);
+                    I32 srcPy = (I32)(py / scale);
+
+                    if (srcPx >= (I32)cw || srcPy >= (I32)ch) continue;
+
+                    if (__fontPixelSet(c, srcPx, srcPy)) Graphics.__putPixel(x + px, y + py, pcolor)
+                }
+            }
+        }
     }
 }

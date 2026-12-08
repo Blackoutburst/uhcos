@@ -1,26 +1,120 @@
 namespace Shell {
-    static const I32 CAT_MAX = 8192
+    static const U32 OUTPUT_SIZE = 1000
+    static const U32 BLINK_SPEED = 1000
 
-    static U8 __eq(const I8* a, const I8* b) {
-        I32 i = 0
-        for (; a[i] && b[i]; i++) if (a[i] != b[i]) return 0
-        return a[i] == b[i]
+    static String computer = "UHC@"
+    static String currentPath = "/"
+    static String inputSymbol = "%"
+    static String prefix = computer + currentPath + " " + inputSymbol
+    static StaticList<String, OUTPUT_SIZE> commands
+    static StaticList<String, OUTPUT_SIZE> output
+    static String msg = ""
+    static String draft = ""
+    
+    static F32 fontScale = 0.5f
+    static F32 fontSpacing = 0
+    
+    static I32 cursorPosition = 0
+    static I32 commandsPosition = -1
+    static U64 lastKeyTime = 0
+
+    U0 __refresh_prefix() {
+        prefix = computer + currentPath + " " + inputSymbol
     }
 
-    static U32 __len(const I8* s) {
-        U32 n = 0
-        while (s[n]) n++
-        return n
+    U0 __commands(String str) {
+        if (commands.size() == commands.capacity()) commands.removeAt(0)
+        commands.push(str)
     }
 
-    static I8* __word(I8** s) {
-        I8* p = *s
-        while (*p == ' ') p++
-        I8* start = p
-        while (*p && *p != ' ') p++
-        if (*p) *p++ = 0
-        *s = p
-        return start
+    U0 __output(String str) {
+        forEach(str.split("\n")) { (p) ->
+            if (output.size() == output.capacity()) output.removeAt(0)
+            output.push(p)
+        }
+    }
+
+    U0 update() {
+        Keyboard.Event.It e
+        while (Keyboard.poll(&e)) {
+            if (!e.pressed) continue
+            lastKeyTime = Clock.ms()
+
+            if (e.code == KEY_LEFT && cursorPosition > 0)
+                cursorPosition--
+
+            if (e.code == KEY_RIGHT && cursorPosition < (I32)msg.length)
+                cursorPosition++
+
+            if (e.code == KEY_ENTER) {
+                if (msg.length) {
+                    __commands(msg)
+                    __output(prefix + " " + msg)
+                    String line = msg
+                    msg = ""
+                    cursorPosition = 0
+                    commandsPosition = -1
+                    Shell.exec(line)
+                }
+            }
+
+            if (e.code == KEY_UP && commandsPosition + 1 < (I32)commands.size()) {
+                if (commandsPosition == -1) draft = msg
+                commandsPosition++
+                msg = commands[commands.size() - 1 - commandsPosition]
+                cursorPosition = msg.length
+            }
+
+            if (e.code == KEY_DOWN && commandsPosition >= 0) {
+                commandsPosition--
+                msg = commandsPosition == -1 ? draft : commands[commands.size() - 1 - commandsPosition]
+                cursorPosition = msg.length
+            }
+
+            if (e.symbol >= 32 && e.symbol <= 126) {
+                msg.insert(cursorPosition, e.symbol)
+                cursorPosition++
+            }
+
+            if (e.code == KEY_BACKSPACE && cursorPosition > 0) {
+                cursorPosition--
+                msg.removeAt(cursorPosition)
+            }
+        }
+    }
+
+    U0 render() {
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        F32 fontHeight = Graphics.Font.textHeight("", fontScale)
+        F32 prefixWidth = Graphics.Font.textWidth(prefix + " " , fontScale, fontSpacing)
+        I32 y = fbs[1] - fontHeight * 2
+        I32 msgY = y + fontHeight / 2
+        Graphics.quad(0, y, fbs[0], 1, {255})
+
+        Graphics.Font.text(prefix + " " + msg, 0, msgY, fontScale, {255}, fontSpacing)
+
+        for (I64 i = (I64)output.size() - 1; i >= 0 && y > 0; i--) {
+            y -= fontHeight
+            Graphics.Font.text(output[i], 0, y, fontScale, {255}, fontSpacing)
+        }
+        
+        if ((((Clock.ms() - lastKeyTime) / (BLINK_SPEED/2)) % 2) == 0) {
+            I32 step = Graphics.Font.advance(fontScale, fontSpacing)
+            I32 x = cursorPosition * step + step / 4 + prefixWidth
+            Graphics.quad(x, msgY, 5, fontHeight, {255, 255, 255})
+        }
+    }
+
+    static U0 __ls(String path) {
+        FAT.Entry.It e
+        I32 r = 0
+        U32 i = 0
+        for (; (r = FAT.readDir((const I8*)path.handle, i, &e)) == 0; i++) {
+            if (e.attr & FAT_ATTR_DIR) print(String((const I8*)e.name) + "/")
+            else print(String((const I8*)e.name) + "  " + utoa(e.size))
+        }
+        if (i == 0) print("")
     }
 
     static const I8* __err(I64 r) {
@@ -48,73 +142,65 @@ namespace Shell {
         return 0
     }
 
-    static U0 __ls(const I8* path) {
-        FAT.Entry.It e
-        I32 r = 0
-        U32 i = 0
-        for (; (r = FAT.readDir(path, i, &e)) == 0; i++) {
-            if (e.attr & FAT_ATTR_DIR) print(String((const I8*)e.name) + "/")
-            else print(String((const I8*)e.name) + "  " + utoa(e.size))
-        }
-        if (r != FAT_ERR_END) __check(r)
-        else if (i == 0) print("(empty)")
-    }
+    U0 exec(String line) {
+        List<String> parts = line.split(" ")
+        String cmd = parts[0]
 
-    static U0 __cat(const I8* path) {
-        U8* buf = (U8*)malloc(CAT_MAX + 1)
-        I64 n = FAT.read(path, 0, buf, CAT_MAX)
-        if (__check(n)) {
-            buf[n] = 0
-            I8* line = (I8*)buf
-            for (I64 i = 0; i <= n; i++) {
-                if (buf[i] == '\n' || buf[i] == 0) {
-                    U8 last = buf[i] == 0
-                    buf[i] = 0
-                    if (line[0] || !last) print(line[0] ? line : " ")
-                    line = (I8*)buf + i + 1
-                    if (last) break
-                }
+        if (cmd == "cd") {
+            if (parts.size() == 1) {
+                currentPath = "/"
+                __refresh_prefix()
+                return
             }
-            FAT.Entry.It e
-            if (FAT.stat(path, &e) == 0 && e.size > CAT_MAX) print(String("... (") + utoa(e.size - CAT_MAX) + " more bytes)")
-        }
-        free(buf)
-    }
 
-    static U0 __append(const I8* path, const I8* text) {
-        I32 r = FAT.create(path)
-        if (r && r != FAT_ERR_EXISTS && !__check(r)) return
-        FAT.Entry.It e
-        if (!__check(FAT.stat(path, &e))) return
-        if (!__check(FAT.write(path, e.size, (const U8*)text, __len(text)))) return
-        __check(FAT.write(path, e.size + __len(text), (const U8*)"\n", 1))
-    }
-
-    U0 exec(I8* line) {
-        I8* rest = line
-        I8* cmd = __word(&rest)
-        I8* path = __word(&rest)
-        while (*rest == ' ') rest++
-        if (!cmd[0]) return
-
-        if (__eq(cmd, "help")) {
-            print("ls [path]  cat <path>  write <path> <text>  append <path> <text>")
-            print("touch <path>  mkdir <path>  rm <path>")
-        }
-        else if (__eq(cmd, "ls")) __ls(path[0] ? path : "/")
-        else if (!path[0] && (__eq(cmd, "cat") || __eq(cmd, "write") || __eq(cmd, "append") ||
-                              __eq(cmd, "touch") || __eq(cmd, "mkdir") || __eq(cmd, "rm"))) print("missing path")
-        else if (__eq(cmd, "cat")) __cat(path)
-        else if (__eq(cmd, "write")) {
-            I32 n = __len(rest)
-            rest[n] = '\n'
-            __check(FAT.writeFile(path, (const U8*)rest, n + 1))
-            rest[n] = 0
-        }
-        else if (__eq(cmd, "append")) __append(path, rest)
-        else if (__eq(cmd, "touch")) { I32 r = FAT.create(path); if (r != FAT_ERR_EXISTS) __check(r) }
-        else if (__eq(cmd, "mkdir")) __check(FAT.mkdir(path))
-        else if (__eq(cmd, "rm")) __check(FAT.remove(path))
-        else print(String("unknown command: ") + cmd + " (try help)")
+            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            path.replace("//", "/")
+            if (path[0] == '/') {
+                if (!FAT.isDir((const I8*)path.handle)) {
+                    print("cd: no such directory: " + path)
+                    return 
+                }
+                currentPath = path
+                __refresh_prefix()
+            } else {
+                if (!FAT.isDir((const I8*)path.handle)) {
+                    print("cd: no such directory: " + currentPath + "/" + path)
+                    return 
+                }
+                currentPath = currentPath + "/" + path
+                __refresh_prefix()
+            }
+        } else if (cmd == "ls") {
+            String path = currentPath
+            if (parts.size() >= 2) {
+                path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            }
+            path.replace("//", "/")
+            __ls(path)
+        } else if (cmd == "mkdir") {
+            if (parts.size() < 2) {
+                print("mkdir: missing argument <path>")
+                return
+            }
+            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            path.replace("//", "/")
+            __check(FAT.mkdir((const I8*)path.handle))
+        } else if (cmd == "touch") {
+            if (parts.size() < 2) {
+                print("touch: missing argument <path>")
+                return
+            }
+            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            path.replace("//", "/")
+            __check(FAT.create((const I8*)path.handle))
+        } else if (cmd == "rm") {
+            if (parts.size() < 2) {
+                print("rm: missing argument <path>")
+                return
+            }
+            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            path.replace("//", "/")
+            __check(FAT.remove((const I8*)path.handle))
+        } else print(String("unknown command: ") + cmd)
     }
 }

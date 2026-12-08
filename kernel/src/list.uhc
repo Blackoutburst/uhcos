@@ -6,7 +6,7 @@ class StaticList {
     U64 count = 0
 
     T& operator[](U64 index) {
-        if (index >= count) Panic.message("StaticList index out of range")
+        if (index >= count) Panic.message("STATIC LIST INDEX OUT OF RANGE")
         return data[index]
     }
 
@@ -26,7 +26,7 @@ class StaticList {
     U0 clear() { count = 0 }
 
     T& get(U64 index) {
-        if (index >= count) Panic.message("StaticList index out of range")
+        if (index >= count) Panic.message("STATIC LIST INDEX OUT OF RANGE")
         return data[index]
     }
     
@@ -98,12 +98,12 @@ class List {
     T& get(U64 index) { return at(index)->value }
 
     T& first() {
-        if (!head) Panic.message("List is empty")
+        if (!head) Panic.message("LIST IS EMPTY")
         return head->value
     }
 
     T& last() {
-        if (!tail) Panic.message("List is empty")
+        if (!tail) Panic.message("LIST IS EMPTY")
         return tail->value
     }
 
@@ -112,7 +112,7 @@ class List {
     ListIterator<T> end() { return { nullptr } }
 
     private ListNode<T>* at(U64 index) {
-        if (index >= count) Panic.message("List index out of range")
+        if (index >= count) Panic.message("LIST INDEX OUT OF RANGE")
         ListNode<T>* n
         if (index < count / 2) {
             n = head

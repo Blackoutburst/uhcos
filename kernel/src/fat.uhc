@@ -698,6 +698,14 @@ namespace FAT {
         return 0
     }
 
+    U8 isDir(const I8* path) {
+        FAT.Entry.It f
+        I32 r = FAT.stat(path, &f)
+        if (r) return 0
+        if (!(f.attr & FAT_ATTR_DIR)) return 0
+        return 1
+    }
+
     // Delete a file, or an empty directory.
     I32 remove(const I8* path) {
         Entry f, child

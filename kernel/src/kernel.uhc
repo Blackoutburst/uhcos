@@ -1,23 +1,18 @@
 I32 main() {
 
-    CLI.__init()
-
-    ATA.__init()
-    I32 fsDrive = -1
-    for (I32 d = 0; d < 4 && fsDrive < 0; d++) {
-        if (ATA.isPresent(d) && FAT.mount(d) == 0) fsDrive = d
-    }
-    if (fsDrive < 0) print("no FAT32 disk found")
-    else print(String("FAT32 mounted on drive ") + fsDrive)
-
     while (1) {
         Keyboard.__begin()
 
-        CLI.update()
-        CLI.render()
+        Shell.update()
+        
+        Graphics.clear()
 
+        Shell.render()
+        
+        Graphics.swap()
         Keyboard.__end()
     }
+
 
     return 0
 }

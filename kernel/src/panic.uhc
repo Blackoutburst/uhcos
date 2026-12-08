@@ -7,6 +7,7 @@ namespace Panic {
     static const I32 MARGIN = 20
 
     [[noreturn]] static U0 __halt() {
+        Graphics.swap()  // show what the panic drew into the back buffer
         while(1) asm volatile ("cli; hlt")
     }
 
@@ -14,7 +15,7 @@ namespace Panic {
         for (I32 i = 0; s[i]; i++) {
             U8 buff[25] = { 0 }
             Font.getChar(buff, (U8)s[i])
-            Graphics.font(buff, MARGIN + (col + i) * CELL, MARGIN + row * LINE, SCALE)
+            Graphics.Font.systemFont(buff, MARGIN + (col + i) * CELL, MARGIN + row * LINE, SCALE)
         }
     }
 
@@ -36,7 +37,7 @@ namespace Panic {
     static U0 __clear() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
-        Graphics.quad(0, 0, fbs[0], fbs[1], 0, 0, 0)
+        Graphics.quad(0, 0, fbs[0], fbs[1], {0})
     }
 
     [[noreturn]] U0 exception(Interrupts.Frame.It* f) {
@@ -79,10 +80,10 @@ namespace Panic {
         Graphics.framebufferSize(fbs)
         U32 w = 0
         U32 h = 0
-        Graphics.bmpSize(oom_bmp, &w, &h)
+        Graphics.BmpImage.size(oom_bmp, &w, &h)
         I32 x = ((I32)fbs[0] - (I32)w) / 2
         I32 y = ((I32)fbs[1] - (I32)h) / 2
-        Graphics.drawBmp(oom_bmp, x, y)
+        Graphics.BmpImage.draw(oom_bmp, x, y)
 
         char buf[19]
         __hex(size, buf)

@@ -143,6 +143,14 @@ extern "C" U0 kmain() {
 
     Clock.__init()
 
+    ATA.__init()
+
+    I32 fsDrive = -1
+    for (I32 d = 0; d < 4 && fsDrive < 0; d++) {
+        if (ATA.isPresent(d) && FAT.mount(d) == 0) fsDrive = d
+    }
+    if (fsDrive < 0) Panic.message("no FAT32 disk found")
+
     main()
     
     hcf()

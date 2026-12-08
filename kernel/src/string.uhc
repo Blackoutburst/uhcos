@@ -44,8 +44,26 @@ class String {
     template<typename T>
     U0 operator+=(const T& v) { *this = *this + v }
 
-    U8 operator[](U64 index) {
+    U8& operator[](U64 index) {
         return handle[index]
+    }
+
+    U0 insert(U32 index, U8 c) {
+        if (index > length) index = length
+        U8* buf = (U8*)malloc(length + 2)
+        memcpy(buf, handle, index)
+        buf[index] = c
+        memcpy(buf + index + 1, handle + index, length - index)
+        buf[length + 1] = 0
+        free(handle)
+        handle = buf
+        length++
+    }
+
+    U0 removeAt(U32 index) {
+        if (index >= length) return
+        memmove(handle + index, handle + index + 1, length - index)  // moves the 0 too
+        length--
     }
 
     U0 operator+=(String other) { concat(other) }
@@ -121,9 +139,8 @@ class String {
         *this = (String&&)(out)
     }
 
-    template<U64 N = 16>
-    StaticList<String, N> split(String delimiter) {
-        StaticList<String, N> parts
+    List<String> split(String delimiter) {
+        List<String> parts
         U32 start = 0
         if (delimiter.length > 0) {
             for (I32 at = indexOf(delimiter, 0); at >= 0; at = indexOf(delimiter, start)) {

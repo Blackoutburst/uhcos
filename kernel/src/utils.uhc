@@ -129,11 +129,11 @@ F64 atof(String s) {
 }
 
 U0 print(String str) {
-    CLI.__append_msg(str.handle)
+    Shell.__output(str)
 }
 
 U0 print(const I8* str) {
-    CLI.__append_msg((U8*)str)
+    Shell.__output(String(str))
 }
 
 extern "C" {
