@@ -56,7 +56,8 @@ override QEMUFLAGS := \
     $(QEMU_DATA_DISK) \
     $(QEMUFLAGS)
 override QEMU_UEFI_FW := \
-    -drive if=pflash,unit=0,format=raw,file=edk2-ovmf-bins/ovmf-code-$(ARCH).fd,readonly=on
+    -drive if=pflash,unit=0,format=raw,file=edk2-ovmf-bins/ovmf-code-$(ARCH).fd,readonly=on \
+    -drive if=pflash,unit=1,format=raw,file=ovmf-vars-$(ARCH).fd
 
 # Internal per-architecture flags for xorriso and sgdisk calls and for which EFI binaries to use.
 ifeq ($(ARCH),x86_64)
@@ -111,14 +112,14 @@ all: $(IMAGE_NAME).iso
 all-hdd: $(IMAGE_NAME).hdd
 
 .PHONY: run
-run: edk2-ovmf-bins $(IMAGE_NAME).iso | $(DATA_IMG)
+run: edk2-ovmf-bins ovmf-vars-$(ARCH).fd $(IMAGE_NAME).iso | $(DATA_IMG)
 	qemu-system-$(ARCH) \
 		-cdrom $(IMAGE_NAME).iso \
 		$(QEMUFLAGS) \
 		$(QEMU_UEFI_FW)
 
 .PHONY: run-hdd
-run-hdd: edk2-ovmf-bins $(IMAGE_NAME).hdd | $(DATA_IMG)
+run-hdd: edk2-ovmf-bins ovmf-vars-$(ARCH).fd $(IMAGE_NAME).hdd | $(DATA_IMG)
 	qemu-system-$(ARCH) \
 		-hda $(IMAGE_NAME).hdd \
 		$(QEMUFLAGS) \
@@ -146,6 +147,11 @@ endif
 .INTERMEDIATE: edk2-ovmf-bins.tar.gz
 edk2-ovmf-bins.tar.gz:
 	curl -fL -o $@ https://github.com/osdev0/edk2-ovmf-stable-bins/releases/latest/download/edk2-ovmf-bins.tar.gz
+
+# Writable copy of the UEFI variable store. Without one, OVMF saves its
+# variables as an "NvVars" file on the first FAT filesystem it finds.
+ovmf-vars-$(ARCH).fd: | edk2-ovmf-bins
+	cp edk2-ovmf-bins/ovmf-vars-$(ARCH).fd $@
 
 edk2-ovmf-bins: edk2-ovmf-bins.tar.gz
 	rm -rf edk2-ovmf-bins
@@ -236,4 +242,4 @@ clean:
 .PHONY: distclean
 distclean:
 	$(MAKE) -C kernel distclean
-	rm -rf iso_root *.iso *.hdd limine-binary limine-binary.tar.gz edk2-ovmf-bins edk2-ovmf-bins.tar.gz
+	rm -rf iso_root *.iso *.hdd limine-binary limine-binary.tar.gz edk2-ovmf-bins edk2-ovmf-bins.tar.gz ovmf-vars-*.fd
