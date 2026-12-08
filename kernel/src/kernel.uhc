@@ -2,11 +2,16 @@ I32 main() {
 
     CLI.__init()
 
-    Vector2<I32> vec = Vector2(5, 10)
-    auto a = itoa(vec.x)
-    auto b = itoa(vec.y)
+    {
+        Vector4 a = { 0, 1, 2, 3 }
+        String test = "TEST"
+        String s = "AAA"
+        s += test + ' ' + 4 + " || " + 0.4f + '/' + a
+        print(s)
+    }
 
-    print(a + " | " + b)
+    String leak = itoa(Heap.getUsed())
+    print("LEAKED: " + leak)
 
     while (1) {
         Keyboard.__begin()

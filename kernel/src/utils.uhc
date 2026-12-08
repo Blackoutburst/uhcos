@@ -1,3 +1,5 @@
+#include <cstdarg>
+
 String itoa(I32 num) {
     U8 buf[12]
     I32 index = 11
@@ -38,12 +40,16 @@ String ftoa(F64 value, U32 decimals = 2) {
     U64 scale = 1
     for (U32 i = 0; i < decimals; i++) scale *= 10
 
-    F64 rounded = value + 0.5 / (F64)scale
-    U64 whole = (U64)rounded
-    U64 frac = (U64)((rounded - (F64)whole) * (F64)scale)
-    if (frac >= scale) {
-        frac -= scale
-        whole++
+    U64 whole
+    U64 frac
+    F64 scaled = value * (F64)scale
+    if (scaled < 1.8e19) {
+        U64 total = (U64)(scaled + 0.5)
+        whole = total / scale
+        frac = total % scale
+    } else {
+        whole = (U64)value
+        frac = 0
     }
     if (whole == 0 && frac == 0) negative = 0
 
@@ -68,15 +74,15 @@ String ftoa(F64 value, U32 decimals = 2) {
 }
 
 static U8 __parseSign(String s, U32& i) {
-    while (i < s.length && (s.handle[i] == ' ' || s.handle[i] == '\t')) i++
-    if (i < s.length && (s.handle[i] == '-' || s.handle[i] == '+')) return s.handle[i++] == '-'
+    while (i < s.length && (s[i] == ' ' || s[i] == '\t')) i++
+    if (i < s.length && (s[i] == '-' || s[i] == '+')) return s[i++] == '-'
     return 0
 }
 
 static U64 __parseDigits(String s, U32& i, U64 limit) {
     U64 result = 0
-    for (; i < s.length && s.handle[i] >= '0' && s.handle[i] <= '9'; i++) {
-        U64 d = s.handle[i] - '0'
+    for (; i < s.length && s[i] >= '0' && s[i] <= '9'; i++) {
+        U64 d = s[i] - '0'
         if (result > (limit - d) / 10) result = limit
         else result = result * 10 + d
     }
@@ -101,18 +107,18 @@ F64 atof(String s) {
     U8 negative = __parseSign(s, i)
     F64 value = 0
 
-    for (; i < s.length && s.handle[i] >= '0' && s.handle[i] <= '9'; i++)
-        value = value * 10 + (s.handle[i] - '0')
+    for (; i < s.length && s[i] >= '0' && s[i] <= '9'; i++)
+        value = value * 10 + (s[i] - '0')
 
-    if (i < s.length && s.handle[i] == '.') {
+    if (i < s.length && s[i] == '.') {
         F64 place = 0.1
-        for (i++; i < s.length && s.handle[i] >= '0' && s.handle[i] <= '9'; i++) {
-            value += (s.handle[i] - '0') * place
+        for (i++; i < s.length && s[i] >= '0' && s[i] <= '9'; i++) {
+            value += (s[i] - '0') * place
             place *= 0.1
         }
     }
 
-    if (i < s.length && (s.handle[i] == 'e' || s.handle[i] == 'E')) {
+    if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
         i++
         U8 expNegative = __parseSign(s, i)
         U64 exp = __parseDigits(s, i, 400)
@@ -131,8 +137,32 @@ U0 print(const I8* str) {
 }
 
 extern "C" {
+
 I32 snprintf(I8* str, size_t size, const I8* format, ...) {
-    // TODO: %s %i %d %f %%
-    return 0
+    va_list args
+    va_start(args, format)
+    I8 tmp[512] = { 0 }
+    I32 formatLength = 0
+    for (; format[formatLength]; formatLength++);
+    I32 tmpIndex = 0
+    for (I32 i = 0; i < formatLength; i++) {
+        if (format[i] == '%') {
+            switch (format[i+1]) {
+                case'%':tmp[tmpIndex]=format[i];i++;tmpIndex++;break;
+                case's':{String s=va_arg(args,I8*);for(I32 j=0;s[j];j++){tmp[tmpIndex]=s[j];tmpIndex++;};i++;}break;
+                case'd':case'i':{String s=itoa(va_arg(args,I32));for(I32 j=0;s[j];j++){tmp[tmpIndex]=s[j];tmpIndex++;};i++;}break;
+                case'f':{String s=ftoa(va_arg(args,F64));for(I32 j=0;s[j];j++){tmp[tmpIndex]=s[j];tmpIndex++;};i++;}break;
+                case'u':{String s=utoa(va_arg(args,U32));for(I32 j=0;s[j];j++){tmp[tmpIndex]=s[j];tmpIndex++;};i++;}break;
+            }
+        } else { tmp[tmpIndex] = format[i]; tmpIndex++ }
+    }
+
+    I32 strIndex = 0
+    for (;tmp[strIndex]; strIndex++) str[strIndex] = tmp[strIndex]
+    str[strIndex] = 0
+    
+    va_end(args)
+    return size
 }
+
 }

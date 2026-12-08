@@ -2,8 +2,6 @@ class String {
     U8* handle = nullptr
     U32 length = 0
 
-    tostring "String(%i)", length
-
     constructor(const I8* str) {
         assign((const U8*)str, String.__strlen((const U8*)str))
     }
@@ -25,6 +23,29 @@ class String {
         r.concat(other)
 
         return r
+    }
+
+    String operator+(I8 c) {
+        I8 buf[2] = { c, 0 }
+        return *this + String(buf)
+    }
+    String operator+(U8 v) { return *this + utoa(v) }
+    String operator+(I16 v) { return *this + itoa(v) }
+    String operator+(U16 v) { return *this + utoa(v) }
+    String operator+(I32 v) { return *this + itoa(v) }
+    String operator+(U32 v) { return *this + utoa(v) }
+    String operator+(U64 v) { return *this + utoa(v) }
+    String operator+(I64 v) { if (v < 0) return *this + "-" + utoa(0 - (U64)v) return *this + utoa((U64)v) }
+    String operator+(F32 v) { return *this + ftoa(v) }
+    String operator+(F64 v) { return *this + ftoa(v) }
+    template<typename T, typename = decltype(((T*)nullptr)->toString())>
+    String operator+(T& v) { return *this + String((v).toString()) }
+
+    template<typename T>
+    U0 operator+=(const T& v) { *this = *this + v }
+
+    U8 operator[](U64 index) {
+        return handle[index]
     }
 
     U0 operator+=(String other) { concat(other) }
@@ -112,10 +133,6 @@ class String {
         }
         parts.push(substring(start, length))
         return parts
-    }
-
-    const I8* toString() {
-        return handle ? (const I8*)handle : ""
     }
 
     private U0 assign(const U8* src, U32 n) {

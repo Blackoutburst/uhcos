@@ -3,6 +3,8 @@ class Vector2 {
     T x
     T y
 
+    tostring "[%i, %i]", x, y
+
     constructor(T s) {
         this.x = s
         this.y = s
@@ -103,6 +105,8 @@ class Vector3 {
     T x
     T y
     T z
+
+    tostring "[%i, %i, %i]", x, y, z
 
     constructor(T s) {
         this.x = s
@@ -217,6 +221,8 @@ class Vector4 {
     T y
     T z
     T w
+
+    tostring "[%i, %i, %i, %i]", x, y, z, w
 
     constructor(T s) {
         this.x = s
