@@ -146,6 +146,10 @@ namespace Shell {
             case ATA_ERR_NO_DRIVE:    return "no drive"
             case ATA_ERR_TIMEOUT:     return "disk timeout"
             case ATA_ERR_DEVICE:      return "disk error"
+            case ELF_ERR_BAD_FORMAT:  return "not an x86-64 ELF program"
+            case ELF_ERR_NOT_PIE:     return "not a PIE program (build it with sdk/unholy-cc)"
+            case ELF_ERR_BAD_RELOC:   return "unsupported relocation"
+            case ELF_ERR_TOO_BIG:     return "program too big"
         }
         return "error"
     }
@@ -164,6 +168,50 @@ namespace Shell {
         arg.argc = arg.argv.size()
 
         return arg
+    }
+
+    static U8 __isFile(String path) {
+        FAT.Entry.It f
+        return FAT.stat((const I8*)path.handle, &f) == 0 && !(f.attr & FAT_ATTR_DIR)
+    }
+
+    // Find the program for `cmd`. "name" looks for ./name.elf then /bin/name.elf;
+    // a command with a '/' is a path, with or without ".elf".
+    static String __findProgram(String cmd) {
+        U8 hasSlash = 0
+        for (U64 i = 0; i < cmd.length; i++) if (cmd[i] == '/') hasSlash = 1
+
+        if (hasSlash) {
+            String path = cmd[0] == '/' ? cmd : String(currentPath + cmd)
+            path.replace("//", "/")
+            if (__isFile(path)) return path
+            if (__isFile(path + ".elf")) return path + ".elf"
+            return ""
+        }
+
+        String local = String(currentPath + cmd + ".elf")
+        local.replace("//", "/")
+        if (__isFile(local)) return local
+        String bin = String("/bin/") + cmd + ".elf"
+        if (__isFile(bin)) return bin
+        return ""
+    }
+
+    // Returns 0 if no program named `cmd` exists.
+    static U8 __runProgram(Args args) {
+        String path = __findProgram(args.argv[0])
+        if (path.length == 0) return 0
+
+        const I8** argv = (const I8**)malloc(sizeof(I8*) * args.argc)
+        for (I32 i = 0; i < args.argc; i++) argv[i] = (const I8*)args.argv[i].handle
+
+        I32 exitCode = 0
+        I32 r = ELF.run((const I8*)path.handle, args.argc, argv, &exitCode)
+        free(argv)
+
+        if (r) print(String(C_RED + "exec: " + C_ORANGE) + __err(r))
+        else if (exitCode != 0) print(String(C_ORANGE + "exit code ") + exitCode)
+        return 1
     }
 
     U0 exec(String line) {
@@ -258,6 +306,6 @@ namespace Shell {
             String path = String(currentPath + args.argv[1])
             path.replace("//", "/")
             __check(FAT.remove((const I8*)path.handle))
-        } else print(String(C_RED + "unknown command: ") + C_ORANGE + cmd)
+        } else if (!__runProgram(args)) print(String(C_RED + "unknown command: ") + C_ORANGE + cmd)
     }
 }

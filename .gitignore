@@ -10,3 +10,4 @@
 *.hh
 /data.img
 /ovmf-vars-*.fd
+*.elf

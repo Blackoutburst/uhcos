@@ -1,0 +1,175 @@
+// ELF program loader.
+//
+// Runs x86-64 static PIE executables (ET_DYN) built with sdk/unholy-cc:
+//   1. read the whole file from FAT into memory
+//   2. copy every PT_LOAD segment into one heap block (zeroing .bss)
+//   3. apply R_X86_64_RELATIVE relocations (base + addend)
+//   4. call the entry point: int _start(const KernelApi*, int argc, char** argv)
+//
+// Programs run in ring 0 on the kernel stack: no isolation, a crash in the
+// program is a crash of the OS. Limine maps the HHDM (and so the heap) RWX,
+// so the loaded code can run straight from the heap with no page table work.
+
+#define __UNHOLY_KERNEL__
+#include "../../sdk/include/unholy.h"
+
+#define ELF_ERR_BAD_FORMAT  -30   // not an ELF, or not 64-bit little-endian x86-64
+#define ELF_ERR_NOT_PIE     -31   // ET_EXEC: build it with sdk/unholy-cc
+#define ELF_ERR_BAD_RELOC   -32   // relocation type the loader does not handle
+#define ELF_ERR_TOO_BIG     -33
+
+#define ELF_PT_LOAD     1
+#define ELF_PT_DYNAMIC  2
+#define ELF_DT_NULL     0
+#define ELF_DT_RELA     7
+#define ELF_DT_RELASZ   8
+#define ELF_DT_RELAENT  9
+#define ELF_R_NONE      0
+#define ELF_R_RELATIVE  8
+
+#define ELF_PAGE 4096
+
+namespace ELF {
+    static const U32 MAX_FILE = 64 * 1024 * 1024
+
+    static U16 __u16(const U8* p) { U16 v = 0; memcpy(&v, p, 2); return v }
+    static U32 __u32(const U8* p) { U32 v = 0; memcpy(&v, p, 4); return v }
+    static U64 __u64(const U8* p) { U64 v = 0; memcpy(&v, p, 8); return v }
+
+    // Kernel side of the program API.
+    static U0 __apiPrint(const char* str) { print((const I8*)str) }
+    static U0* __apiMalloc(unsigned long size) { return malloc(size) }
+    static U0 __apiFree(U0* ptr) { free(ptr) }
+
+    // Check the ELF header. Returns 0 if this is a loadable static PIE.
+    static I32 __checkHeader(const U8* file, U32 size) {
+        if (size < 64) return ELF_ERR_BAD_FORMAT
+        if (file[0] != 0x7F || file[1] != 'E' || file[2] != 'L' || file[3] != 'F') return ELF_ERR_BAD_FORMAT
+        if (file[4] != 2) return ELF_ERR_BAD_FORMAT          // ELFCLASS64
+        if (file[5] != 1) return ELF_ERR_BAD_FORMAT          // little-endian
+        if (__u16(file + 18) != 0x3E) return ELF_ERR_BAD_FORMAT  // EM_X86_64
+        U16 type = __u16(file + 16)
+        if (type == 2) return ELF_ERR_NOT_PIE                // ET_EXEC
+        if (type != 3) return ELF_ERR_BAD_FORMAT             // ET_DYN
+
+        U64 phoff = __u64(file + 32)
+        U16 phentsize = __u16(file + 54)
+        U16 phnum = __u16(file + 56)
+        if (phentsize < 56 || phoff + (U64)phentsize * phnum > size) return ELF_ERR_BAD_FORMAT
+        return 0
+    }
+
+    // Load `path` and run it. On success returns 0 and stores the
+    // program's return value in *exitCode; otherwise a FAT_ERR_* / ELF_ERR_*.
+    I32 run(const I8* path, I32 argc, const I8** argv, I32* exitCode) {
+        FAT.Entry.It f
+        I32 r = FAT.stat(path, &f)
+        if (r) return r
+        if (f.attr & FAT_ATTR_DIR) return FAT_ERR_IS_DIR
+        if (f.size > MAX_FILE) return ELF_ERR_TOO_BIG
+
+        // 1. Whole file into memory.
+        U8* file = (U8*)malloc(f.size ? f.size : 1)
+        I64 got = FAT.read(path, 0, file, f.size)
+        if (got < 0) { free(file); return (I32)got }
+        if ((U32)got != f.size) { free(file); return ELF_ERR_BAD_FORMAT }
+
+        r = __checkHeader(file, f.size)
+        if (r) { free(file); return r }
+
+        U64 entry = __u64(file + 24)
+        U64 phoff = __u64(file + 32)
+        U16 phentsize = __u16(file + 54)
+        U16 phnum = __u16(file + 56)
+
+        // 2. Span of all PT_LOAD segments, and sanity checks.
+        U64 lo = ~(U64)0
+        U64 hi = 0
+        for (U16 i = 0; i < phnum; i++) {
+            const U8* ph = file + phoff + (U64)i * phentsize
+            if (__u32(ph) != ELF_PT_LOAD) continue
+            U64 offset = __u64(ph + 8)
+            U64 vaddr = __u64(ph + 16)
+            U64 filesz = __u64(ph + 32)
+            U64 memsz = __u64(ph + 40)
+            if (filesz > memsz || offset + filesz > f.size) { free(file); return ELF_ERR_BAD_FORMAT }
+            if (vaddr < lo) lo = vaddr
+            if (vaddr + memsz > hi) hi = vaddr + memsz
+        }
+        if (hi <= lo) { free(file); return ELF_ERR_BAD_FORMAT }
+        lo &= ~(U64)(ELF_PAGE - 1)
+        U64 span = hi - lo
+        if (span > MAX_FILE) { free(file); return ELF_ERR_TOO_BIG }
+
+        // One block, page-aligned so segment alignment (<= 4 KiB) holds.
+        U8* raw = (U8*)malloc(span + ELF_PAGE)
+        U8* base = (U8*)(((U64)raw + ELF_PAGE - 1) & ~(U64)(ELF_PAGE - 1))
+        memset(base, 0, span)   // also zeroes .bss
+        U64 slide = (U64)base - lo
+
+        for (U16 i = 0; i < phnum; i++) {
+            const U8* ph = file + phoff + (U64)i * phentsize
+            if (__u32(ph) != ELF_PT_LOAD) continue
+            memcpy((U8*)(slide + __u64(ph + 16)), file + __u64(ph + 8), __u64(ph + 32))
+        }
+
+        // 3. Relocations, found through PT_DYNAMIC (already copied in memory).
+        for (U16 i = 0; i < phnum; i++) {
+            const U8* ph = file + phoff + (U64)i * phentsize
+            if (__u32(ph) != ELF_PT_DYNAMIC) continue
+
+            U64 rela = 0
+            U64 relasz = 0
+            U64 relaent = 24
+            for (const U8* d = (const U8*)(slide + __u64(ph + 16)); __u64(d) != ELF_DT_NULL; d += 16) {
+                U64 tag = __u64(d)
+                U64 val = __u64(d + 8)
+                if (tag == ELF_DT_RELA) rela = val
+                else if (tag == ELF_DT_RELASZ) relasz = val
+                else if (tag == ELF_DT_RELAENT) relaent = val
+            }
+            if (!rela || !relaent) continue
+
+            for (U64 off = 0; off < relasz; off += relaent) {
+                const U8* rel = (const U8*)(slide + rela + off)
+                U64 where = __u64(rel)
+                U32 type = (U32)__u64(rel + 8)
+                I64 addend = (I64)__u64(rel + 16)
+                if (type == ELF_R_NONE) continue
+                if (type != ELF_R_RELATIVE || where < lo || where + 8 > hi) {
+                    free(raw)
+                    free(file)
+                    return ELF_ERR_BAD_RELOC
+                }
+                U64 value = slide + addend
+                memcpy((U8*)(slide + where), &value, 8)
+            }
+        }
+        free(file)
+
+        // 4. argv: private NUL-terminated copies, argv[argc] = nullptr.
+        I8** pargv = (I8**)malloc(sizeof(I8*) * (argc + 1))
+        for (I32 i = 0; i < argc; i++) {
+            U64 n = 0
+            while (argv[i][n]) n++
+            pargv[i] = (I8*)malloc(n + 1)
+            memcpy(pargv[i], argv[i], n + 1)
+        }
+        pargv[argc] = nullptr
+
+        KernelApi api
+        api.version = UNHOLY_API_VERSION
+        api.size = sizeof(KernelApi)
+        api.print = __apiPrint
+        api.malloc = __apiMalloc
+        api.free = __apiFree
+
+        UnholyEntry start = (UnholyEntry)(slide + entry)
+        *exitCode = start(&api, argc, (char**)pargv)
+
+        for (I32 i = 0; i < argc; i++) free(pargv[i])
+        free(pargv)
+        free(raw)
+        return 0
+    }
+}

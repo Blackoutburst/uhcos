@@ -142,6 +142,19 @@ run-hdd-bios: $(IMAGE_NAME).hdd | $(DATA_IMG)
 $(DATA_IMG):
 	dd if=/dev/zero of=$(DATA_IMG) bs=1M count=$(DATA_SIZE)
 	mformat -i $(DATA_IMG) -F -v DATA ::
+
+# Build every programs/<name>/ into <name>.elf with the SDK and copy it to
+# /bin/<name>.elf on the data disk, where the shell finds it as `<name>`.
+# Program names must fit FAT 8.3: at most 8 characters.
+.PHONY: programs
+programs: | $(DATA_IMG)
+	@mdir -i $(DATA_IMG) ::/bin >/dev/null 2>&1 || mmd -i $(DATA_IMG) ::/bin
+	@set -e; for d in programs/*/; do \
+		n=$$(basename $$d); \
+		echo "  PROG $$n"; \
+		sdk/unholy-cc -o $$d$$n.elf $$(ls $$d*.c $$d*.cc $$d*.cpp 2>/dev/null); \
+		mcopy -o -i $(DATA_IMG) $$d$$n.elf ::/bin/$$n.elf; \
+	done
 endif
 
 .INTERMEDIATE: edk2-ovmf-bins.tar.gz

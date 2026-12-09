@@ -1,0 +1,54 @@
+#!/bin/sh
+# Build a program for UnholyC OS.
+#
+#   sdk/unholy-cc -o hello.elf hello.c [more.c more.cc ...] [-DFOO -O1 ...]
+#
+# Output: a static position-independent x86-64 ELF (ET_DYN). The kernel
+# loads it anywhere in its heap and applies R_X86_64_RELATIVE relocations.
+#
+# Flags that must match the kernel:
+#   -mno-red-zone  interrupts arrive on the same ring 0 stack and would
+#                  overwrite the 128 bytes below rsp.
+#   -mno-80387     the kernel does not set up the x87 FPU (long double).
+set -e
+
+SDK=$(cd "$(dirname "$0")" && pwd)
+CC=${CC:-clang}
+LD=${LD:-ld.lld}
+
+OUT=a.elf
+SRCS=""
+FLAGS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) OUT=$2; shift 2 ;;
+        *.c|*.cc|*.cpp) SRCS="$SRCS $1"; shift ;;
+        *) FLAGS="$FLAGS $1"; shift ;;
+    esac
+done
+[ -n "$SRCS" ] || { echo "unholy-cc: no source files" >&2; exit 1; }
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+n=0
+for src in "$SDK/crt0.c" "$SDK/string.c" $SRCS; do
+    n=$((n + 1))
+    "$CC" \
+        --target=x86_64-unknown-none-elf \
+        -D__UNHOLY__=1 \
+        -ffreestanding -nostdlibinc \
+        -isystem "$SDK/include" \
+        -fPIE -fvisibility=hidden \
+        -mno-red-zone -mno-80387 \
+        -fno-stack-protector -fno-stack-check \
+        -fno-asynchronous-unwind-tables -fno-unwind-tables \
+        -fno-exceptions -fno-rtti \
+        -Wno-unused-command-line-argument \
+        -O2 $FLAGS \
+        -c "$src" -o "$TMP/$n.o"
+done
+
+"$LD" -pie --no-dynamic-linker -e _start \
+    -z max-page-size=0x1000 -z norelro \
+    -o "$OUT" "$TMP"/*.o
