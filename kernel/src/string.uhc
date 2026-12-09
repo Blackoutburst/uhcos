@@ -92,6 +92,20 @@ class String {
         return 1
     }
 
+    U8 startWith(String str) {
+        if (str.length > this.length) return 0
+
+        U8 match = 1
+        for (U32 i = 0; i < str.length; i++) {
+            if (this.handle[i] != str[i]) {
+                match = 0
+                break
+            }
+        }
+
+        return match
+    }
+
     String substring(U32 begin, U32 end) {
         if (end > length) end = length
         if (end < begin) return String.__create(0)
@@ -144,11 +158,13 @@ class String {
         U32 start = 0
         if (delimiter.length > 0) {
             for (I32 at = indexOf(delimiter, 0); at >= 0; at = indexOf(delimiter, start)) {
-                parts.push(substring(start, (U32)at))
+                String sub = substring(start, (U32)at)
+                if (sub.length > 0) parts.push(sub)
                 start = (U32)at + delimiter.length
             }
         }
-        parts.push(substring(start, length))
+        String sub = substring(start, length)
+        if (sub.length > 0) parts.push(sub)
         return parts
     }
 

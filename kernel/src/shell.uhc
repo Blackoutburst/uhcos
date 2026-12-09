@@ -1,9 +1,17 @@
 namespace Shell {
+    namespace Args {
+        self {
+            List<String> argv
+            I32 argc = 0
+        }
+    }
+
     static const U32 OUTPUT_SIZE = 1000
     static const U32 BLINK_SPEED = 1000
 
     static String computer = "UHC@"
     static String currentPath = "/"
+    static String previousPath = "/"
     static String inputSymbol = "%"
     static String prefix = computer + currentPath + " " + inputSymbol
     static StaticList<String, OUTPUT_SIZE> commands
@@ -142,63 +150,105 @@ namespace Shell {
         return 0
     }
 
-    U0 exec(String line) {
-        List<String> parts = line.split(" ")
-        String cmd = parts[0]
+    static Args getArguments(String line) {
+        line.replace("  ", " ")
 
-        if (cmd == "cd") {
-            if (parts.size() == 1) {
+        Args arg
+        arg.argv = line.split(" ")
+        arg.argc = arg.argv.size()
+
+        return arg
+    }
+
+    U0 exec(String line) {
+        Args args = getArguments(line)
+        String cmd = args.argv[0]
+
+        if (cmd == "clear") {
+            output.clear()
+        } else if (cmd == "cd") {
+            if (args.argc == 1) {
                 currentPath = "/"
                 __refresh_prefix()
                 return
             }
 
-            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
-            path.replace("//", "/")
-            if (path[0] == '/') {
-                if (!FAT.isDir((const I8*)path.handle)) {
-                    print("cd: no such directory: " + path)
-                    return 
+            String newPath = String(currentPath + args.argv[1])
+            if (args.argv[1][0] == '-') {
+                
+                if (!FAT.isDir((const I8*)newPath.handle)) {
+                    newPath = previousPath
+                } else {
+                    newPath = "/"    
                 }
-                currentPath = path
-                __refresh_prefix()
+            } else if (args.argv[1].startWith("..")) {
+                List<String> section = args.argv[1].split("/")
+                U32 secs = section.size()
+                List<String> pathSec = currentPath.split("/")
+                U32 pathSecs = pathSec.size()
+
+                if (secs >= pathSecs) {
+                    newPath = "/"
+                } else {
+                    newPath = "/"
+                    for (U32 i = 0; i < pathSecs - secs; i++) {
+                        newPath += pathSec[i]
+                    }
+
+                    if (!FAT.isDir((const I8*)newPath.handle)) {
+                        print("cd: no such directory: " + newPath)
+                        return
+                    }
+                }
+                
+            } else if (args.argv[1][0] == '/') {
+                newPath = args.argv[1]
+                if (!FAT.isDir((const I8*)newPath.handle)) {
+                    print("cd: no such directory: " + newPath)
+                    return
+                }
             } else {
-                if (!FAT.isDir((const I8*)path.handle)) {
-                    print("cd: no such directory: " + currentPath + "/" + path)
-                    return 
+                newPath.replace("//", "/")
+                if (!FAT.isDir((const I8*)newPath.handle)) {
+                    print("cd: no such directory: " + newPath)
+                    return
                 }
-                currentPath = currentPath + "/" + path
-                __refresh_prefix()
             }
+            if (newPath[newPath.length-1] != '/')
+                newPath += '/'
+            
+            previousPath = currentPath 
+            currentPath = newPath
+            __refresh_prefix()
         } else if (cmd == "ls") {
             String path = currentPath
-            if (parts.size() >= 2) {
-                path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            if (args.argc >= 2) {
+                path = String(currentPath + args.argv[1])
             }
             path.replace("//", "/")
             __ls(path)
         } else if (cmd == "mkdir") {
-            if (parts.size() < 2) {
+            if (args.argc < 2) {
                 print("mkdir: missing argument <path>")
                 return
             }
-            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            String path = String(currentPath + args.argv[1])
             path.replace("//", "/")
             __check(FAT.mkdir((const I8*)path.handle))
         } else if (cmd == "touch") {
-            if (parts.size() < 2) {
+            if (args.argc < 2) {
                 print("touch: missing argument <path>")
                 return
             }
-            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            String path = String(currentPath + args.argv[1])
             path.replace("//", "/")
             __check(FAT.create((const I8*)path.handle))
         } else if (cmd == "rm") {
-            if (parts.size() < 2) {
+            if (args.argc < 2) {
                 print("rm: missing argument <path>")
                 return
             }
-            String path = parts[1][0] ? String(currentPath + parts[1]) : String(currentPath)
+            String path = String(currentPath + args.argv[1])
             path.replace("//", "/")
             __check(FAT.remove((const I8*)path.handle))
         } else print(String("unknown command: ") + cmd)
