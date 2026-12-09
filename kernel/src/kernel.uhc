@@ -11,6 +11,9 @@ I32 main() {
         
         Graphics.swap()
         Keyboard.__end()
+
+        // ~60 fps; the rest of the time goes to programs (or the idle task).
+        Scheduler.sleep(16)
     }
 
 

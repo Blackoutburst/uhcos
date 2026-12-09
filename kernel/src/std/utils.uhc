@@ -128,14 +128,6 @@ F64 atof(String s) {
     return negative ? -value : value
 }
 
-U0 print(String str) {
-    Shell.__output(str)
-}
-
-U0 print(const I8* str) {
-    Shell.__output(String(str))
-}
-
 extern "C" {
 
 I32 snprintf(I8* str, size_t size, const I8* format, ...) {

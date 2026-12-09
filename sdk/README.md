@@ -1,0 +1,73 @@
+# UnholyC OS SDK
+
+Build C, C++ and UnholyC programs for UnholyC OS on any machine.
+
+## Requirements
+
+- `clang` (any host, it cross-compiles) **or** a GCC that targets x86-64 ELF
+  (`x86_64-elf-gcc`, or the system `gcc` on x86-64 Linux)
+- `ld.lld` **or** GNU `ld` for x86-64 ELF
+- `unholyc` in `PATH`, only for `.uhc` programs
+
+## Usage
+
+```sh
+unholy-sdk/bin/unholy-cc -o hello.elf hello.c
+unholy-sdk/bin/unholy-cc -o app.elf main.cpp util.cpp
+unholy-sdk/bin/unholy-cc -o tool.elf main.uhc other.uhc
+CC=x86_64-elf-gcc LD=x86_64-elf-ld unholy-sdk/bin/unholy-cc -o hello.elf hello.c
+```
+
+Copy the result to `/bin/<name>.elf` on the OS data disk (FAT32, name at most
+8 characters) and type `<name>` in the shell. With mtools:
+
+```sh
+mcopy -o -i data.img hello.elf ::/bin/hello.elf
+```
+
+## Writing programs
+
+```c
+#include <unholy.h>
+
+int main(int argc, char** argv) {
+    print("Hello!");
+    return 0;           // shown by the shell if not 0
+}
+```
+
+- `main` must be exactly `int main(int argc, char** argv)` (`I32 main(I32 argc, I8** argv)`
+  in UnholyC): it has C linkage so the startup code can find it.
+- Kernel functions: `print`, `malloc`, `free`, `sleep(ms)`, `yield()`, `uptime()`
+  (see `include/unholy.h`), `exit(code)`.
+- Programs run as tasks, preempted every 10 ms: a busy loop does not freeze the
+  OS. Start one in the background with `prog args &`; `ps` lists tasks, `kill <id>`
+  or Ctrl+C (foreground) stops one.
+- C/C++: there is no libc beyond `<unholy.h>`, `<string.h>` (mem*) and the
+  freestanding headers (`<stdint.h>`, `<stddef.h>`, `<new>`, `<cstdint>`...).
+- UnholyC: the same std as the kernel (`String`, `List`, `Vector`, `forEach`,
+  `itoa`...) from `uhc/std`. A std panic prints a message and exits with -1.
+- Programs run in ring 0, with safety nets against accidents only:
+  - a CPU exception (null pointer, divide by zero...) kills the program and
+    prints the faulting program address (look it up with `llvm-objdump -d`);
+  - Ctrl+C kills a running program;
+  - memory still allocated when a program ends is freed by the kernel.
+
+  Nothing stops a program that disables interrupts (`cli`), overflows the
+  stack or writes over kernel memory: that still takes the OS down.
+
+## Layout
+
+```
+bin/unholy-cc        the build script
+include/             unholy.h (kernel API), string.h
+include/c, cxx/      freestanding C / C++ headers (licenses/)
+lib/crt0.o           startup: constructors, main, destructors, exit
+lib/string.o         memcpy, memset, memmove, memcmp
+lib/cxxrt.o          operator new/delete, __cxa_pure_virtual
+uhc/std/             UnholyC std, shared with the kernel
+uhc/runtime.uhc      program side of the std hooks (print, Panic)
+```
+
+The SDK must not be newer than the kernel it runs on: a program built for
+`UNHOLY_API_VERSION` N needs a kernel with version N or later.

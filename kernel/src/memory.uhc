@@ -10,11 +10,15 @@
 
 static Heap.Block.It* head = nullptr
 
+// The header must keep returned pointers HEAP_ALIGN-aligned.
+static_assert(sizeof(Heap.Block.It) % HEAP_ALIGN == 0, "heap block header breaks alignment")
+
 namespace Heap {
     namespace Block {
         self {
             U64 size = 0
-            U64 used = 0
+            U32 used = 0
+            U32 owner = 0        // 0 = kernel, N = program N (see ELF.run)
             Block* next = nullptr
             Block* prev = nullptr
         }
@@ -28,7 +32,11 @@ namespace Heap {
         head->prev = nullptr
     }
 
+    // Every function walking or changing the block list runs with interrupts
+    // off (IrqGuard): a task switch in the middle would corrupt it.
+
     U64 getUsed() {
+        IrqGuard g
         U64 total = 0
         for (Heap.Block.It* b = head; b != nullptr; b = b->next) {
             if (b->used) total += b->size
@@ -37,6 +45,7 @@ namespace Heap {
     }
 
     U64 getFree() {
+        IrqGuard g
         U64 total = 0
         for (Heap.Block.It* b = head; b != nullptr; b = b->next) {
             if (!b->used) total += b->size
@@ -48,6 +57,35 @@ namespace Heap {
         return getUsed() + getFree()
     }
 
+    // Allocation tagged with `owner`, so freeOwner can reclaim everything a
+    // program leaked (or left behind when killed).
+    U0* mallocOwned(U64 size, U32 owner) {
+        IrqGuard g
+        U0* p = malloc(size)
+        if (p) ((Heap.Block.It*)((U8*)p - sizeof(Heap.Block.It)))->owner = owner
+        return p
+    }
+
+    // Free every block tagged with `owner`. Returns the bytes freed.
+    U64 freeOwner(U32 owner) {
+        IrqGuard g
+        U64 bytes = 0
+        Heap.Block.It* b = head
+        while (b != nullptr) {
+            if (b->used && b->owner == owner) {
+                bytes += b->size
+                // free() may merge b into prev (b is gone) or next into b:
+                // prev is untouched either way, so continue from there.
+                Heap.Block.It* prev = b->prev
+                free((U8*)b + sizeof(Heap.Block.It))
+                b = prev ? prev : head
+                continue
+            }
+            b = b->next
+        }
+        return bytes
+    }
+
 }
 
 U0* malloc(U64 size) {
@@ -56,6 +94,8 @@ U0* malloc(U64 size) {
     if (size > ~(U64)0 - HEAP_ALIGN) Panic.outOfMemory(requested)
     size = (size + HEAP_ALIGN - 1) & ~(U64)(HEAP_ALIGN - 1)
 
+    IrqGuard g
+
     for (Heap.Block.It* b = head; b != nullptr; b = b->next) {
         if (b->used || b->size < size) continue
 
@@ -63,6 +103,7 @@ U0* malloc(U64 size) {
             Heap.Block.It* rest = (Heap.Block.It*)((U8*)b + sizeof(Heap.Block.It) + size)
             rest->size = b->size - size - sizeof(Heap.Block.It)
             rest->used = 0
+            rest->owner = 0
             rest->next = b->next
             rest->prev = b
             if (b->next) b->next->prev = rest
@@ -71,6 +112,7 @@ U0* malloc(U64 size) {
         }
 
         b->used = 1
+        b->owner = 0
         return (U0*)((U8*)b + sizeof(Heap.Block.It))
     }
 
@@ -80,6 +122,7 @@ U0* malloc(U64 size) {
 U0 free(U0* ptr) {
     if (ptr == nullptr) return
 
+    IrqGuard g
     Heap.Block.It* b = (Heap.Block.It*)((U8*)ptr - sizeof(Heap.Block.It))
     b->used = 0
 

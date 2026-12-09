@@ -1,0 +1,26 @@
+// UnholyC program: uses the same String / List / utils as the kernel.
+
+static String greeting = "Hello from an UnholyC ELF program!"   // global: needs .init_array
+
+I32 main(I32 argc, I8** argv) {
+    print(greeting)
+
+    List<String> args
+    for (I32 i = 0; i < argc; i++) args.push(String(argv[i]))
+    print(String("argc = ") + argc)
+
+    forEach(args) { (a) ->
+        print(String("  arg: ") + a)
+    }
+
+    String csv = "a,b,c"
+    print(String("split count = ") + (U64)csv.split(",").size())
+
+    if (argc > 1 && String(argv[1]) == "panic") {
+        List<String> empty
+        print(empty[5])     // out of range -> Panic.message -> exit(-1)
+        print("never printed")
+    }
+
+    return argc
+}

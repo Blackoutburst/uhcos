@@ -1,0 +1,376 @@
+// Preemptive round-robin scheduler (single core).
+//
+// A task is a stack plus a saved register frame. Every interrupt stub saves
+// all registers on the current stack (Interrupts.Frame) and calls
+// interrupt_dispatch, which returns the frame to resume: returning another
+// task's frame IS the context switch (the stub loads it into rsp, pops the
+// registers and iretq's into that task).
+//
+// Switches happen on:
+//   - the PIT timer (IRQ 0, 1000 Hz): every SLICE_MS of CPU, or right away
+//     if the idle task is running and someone woke up
+//   - Scheduler.yield() = `int $0x81`: sleep, exit, waiting on a Mutex
+//   - a crash in a program task (the task dies, the others go on)
+//
+// SSE/x87 state is saved per task with fxsave/fxrstor. Everything that runs
+// on the interrupt path is general-regs-only so it cannot clobber it before.
+
+#define TASK_READY     0
+#define TASK_RUNNING   1
+#define TASK_SLEEPING  2
+#define TASK_DEAD      3   // finished, waiting for Scheduler.reap
+
+#define TASK_KILL_NONE   0xFFFF   // not killed (0 is a CPU exception: divide error)
+#define TASK_KILL_SIGNAL 256   // killed by another task (Ctrl+C); 0..31 = CPU exception
+
+#define TASK_STACK_SIZE  (64 * 1024)
+#define TASK_SLICE_MS    10
+#define TASK_YIELD_VECTOR 0x81
+#define TASK_MAX_MUTEXES 32
+
+namespace Task {
+    self {
+        U32 id = 0                  // also the Heap owner of its allocations
+        volatile U8 state = TASK_READY
+        I8 name[16] = { 0 }
+        Interrupts.Frame.It* frame = nullptr   // saved context while not running
+        U8* stack = nullptr         // nullptr for the boot task (Limine's stack)
+        U8* fx = nullptr            // 512-byte fxsave area, 16-aligned
+        U0* entry = nullptr         // I64 (*)(U0*)
+        U0* arg = nullptr
+        volatile U64 wakeAt = 0     // tick to wake at, when TASK_SLEEPING
+        U64 cpuTicks = 0            // ms of CPU used
+        I64 exitCode = 0
+
+        U0* program = nullptr       // ELF.Program.It* for program tasks
+        volatile I32 apiDepth = 0   // > 0 while a program is inside a kernel API call
+        volatile U8 killPending = 0 // kill requested during an API call
+        volatile U8 killableWait = 0 // sleeping inside the API: safe to kill now
+        U64 killReason = TASK_KILL_NONE
+        U64 killRip = 0
+        U64 killCr2 = 0
+
+        Task* next = nullptr
+    }
+}
+
+namespace Scheduler {
+    static Task.It* tasks = nullptr     // all tasks, singly linked
+    static Task.It* current = nullptr
+    static Task.It* idle = nullptr
+    static U32 nextId = 1
+    static volatile U64 ticks = 0
+    static U32 sliceLeft = TASK_SLICE_MS
+    static U16 kernelCs = 0
+    static U16 kernelSs = 0
+    static U8 fxTemplate[512] __attribute__((aligned(16))) = { 0 }
+    static Mutex* mutexes[TASK_MAX_MUTEXES] = { nullptr }
+    static U32 mutexCount = 0
+
+    Task.It* __current() { return current }
+    U64 uptime() { return ticks }
+
+    // ---- interrupt path (general-regs-only) ---------------------------
+
+    __attribute__((target("general-regs-only")))
+    static Task.It* __pick() {
+        // Round robin after the current task; idle only if nothing else.
+        Task.It* t = current ? current->next : tasks
+        for (U32 n = 0; n < 2; n++) {
+            for (; t != nullptr; t = t->next) {
+                if (t == idle) continue
+                if (t->state == TASK_READY || t->state == TASK_RUNNING) return t
+            }
+            t = tasks
+        }
+        return idle
+    }
+
+    // Save `frame` as the current task's context and return the next one's.
+    __attribute__((target("general-regs-only")))
+    Interrupts.Frame.It* __switch(Interrupts.Frame.It* frame) {
+        current->frame = frame
+        asm volatile ("fxsave64 (%0)" : : "r"(current->fx) : "memory")
+        if (current->state == TASK_RUNNING) current->state = TASK_READY
+
+        Task.It* next = __pick()
+        next->state = TASK_RUNNING
+        current = next
+        sliceLeft = TASK_SLICE_MS
+
+        asm volatile ("fxrstor64 (%0)" : : "r"(current->fx) : "memory")
+        return current->frame
+    }
+
+    // IRQ 0 (after its EOI).
+    __attribute__((target("general-regs-only")))
+    Interrupts.Frame.It* __tick(Interrupts.Frame.It* frame) {
+        ticks = ticks + 1
+        current->cpuTicks++
+
+        U8 woke = 0
+        for (Task.It* t = tasks; t != nullptr; t = t->next) {
+            if (t->state == TASK_SLEEPING && ticks >= t->wakeAt) {
+                t->state = TASK_READY
+                woke = 1
+            }
+        }
+
+        if (current == idle ? woke : --sliceLeft == 0) return __switch(frame)
+        return frame
+    }
+
+    __attribute__((target("general-regs-only")))
+    static U0 __markDead(Task.It* t, I64 code, U64 reason) {
+        t->exitCode = code
+        t->killReason = reason
+        t->state = TASK_DEAD
+        // A task that dies inside the kernel may hold a Mutex: free it.
+        for (U32 i = 0; i < mutexCount; i++) {
+            if (mutexes[i]->owner == t) {
+                mutexes[i]->owner = nullptr
+                mutexes[i]->depth = 0
+                mutexes[i]->serving = mutexes[i]->serving + 1
+            }
+        }
+    }
+
+    // CPU exception in a program task: it dies, everyone else goes on.
+    __attribute__((target("general-regs-only")))
+    Interrupts.Frame.It* __crash(Interrupts.Frame.It* frame, U64 vector, U64 cr2) {
+        current->killRip = frame->rip
+        current->killCr2 = cr2
+        __markDead(current, -1, vector)
+        return __switch(frame)
+    }
+
+    // ---- task API -----------------------------------------------------
+
+    U0 yield() {
+        asm volatile ("int $0x81" : : : "memory")
+    }
+
+    static U0 __setSleeping(U64 ms) {
+        IrqGuard g
+        current->wakeAt = ticks + (ms ? ms : 1)
+        current->state = TASK_SLEEPING
+    }
+
+    U0 sleep(U64 ms) {
+        __setSleeping(ms)
+        yield()
+    }
+
+    static U0 __setDead(I64 code) {
+        IrqGuard g
+        // A reason set before (kill during an API call) is kept.
+        __markDead(current, code, current->killReason)
+    }
+
+    [[noreturn]] U0 exit(I64 code) {
+        __setDead(code)
+        yield()
+        Panic.message("dead task scheduled")
+    }
+
+    // Kill another task. A program inside a kernel API call (that could leave
+    // the heap or a lock half updated) only gets marked: it dies as soon as
+    // the call returns (see ELF.__apiLeave).
+    U0 kill(Task.It* t) {
+        if (t == current) exit(-1)
+        IrqGuard g
+        if (t->state == TASK_DEAD) return
+        if (t->apiDepth > 0 && !t->killableWait) {
+            t->killPending = 1
+            return
+        }
+        __markDead(t, -1, TASK_KILL_SIGNAL)
+    }
+
+    U8 isDead(Task.It* t) { return t->state == TASK_DEAD }
+
+    static U0 __taskMain(Task.It* t) {
+        I64 (*fn)(U0*) = (I64 (*)(U0*))t->entry
+        exit(fn(t->arg))
+    }
+
+    // Create a task running entry(arg); it starts at the next switch.
+    Task.It* spawn(const I8* name, I64 (*entry)(U0*), U0* arg) {
+        Task.It* t = (Task.It*)malloc(sizeof(Task.It))
+        new (t) Task.It()
+        for (U32 i = 0; i < 15 && name[i]; i++) t->name[i] = name[i]
+        t->entry = (U0*)entry
+        t->arg = arg
+        t->stack = (U8*)malloc(TASK_STACK_SIZE)
+        t->fx = (U8*)malloc(512)
+        memcpy(t->fx, fxTemplate, 512)
+
+        // A fake interrupt frame at the top of the new stack: the first
+        // switch "returns" from it into __taskMain(t), with interrupts on.
+        // rsp % 16 == 8 at entry, as after a call (fake return address 0).
+        U64 top = ((U64)t->stack + TASK_STACK_SIZE) & ~(U64)15
+        ((U64*)top)[-1] = 0
+        Interrupts.Frame.It* f = (Interrupts.Frame.It*)(top - 16 - sizeof(Interrupts.Frame.It))
+        memset(f, 0, sizeof(Interrupts.Frame.It))
+        f->rip = (U64)__taskMain
+        f->rdi = (U64)t
+        f->cs = kernelCs
+        f->ss = kernelSs
+        f->rflags = 0x202
+        f->rsp = top - 8
+        t->frame = f
+
+        IrqGuard g
+        t->id = nextId++
+        t->next = tasks
+        tasks = t
+        return t
+    }
+
+    // Free a dead task. Returns its exit code.
+    static U0 __unlink(Task.It* t) {
+        IrqGuard g
+        Task.It** p = &tasks
+        while (*p && *p != t) p = &(*p)->next
+        if (*p) *p = t->next
+    }
+
+    I64 reap(Task.It* t) {
+        __unlink(t)
+        I64 code = t->exitCode
+        free(t->stack)
+        free(t->fx)
+        t->~It()
+        free(t)
+        return code
+    }
+
+    U0 __registerMutex(Mutex* m) {
+        if (mutexCount < TASK_MAX_MUTEXES) mutexes[mutexCount++] = m
+    }
+
+    U32 count() {
+        IrqGuard g
+        U32 n = 0
+        for (Task.It* t = tasks; t != nullptr; t = t->next) n++
+        return n
+    }
+
+    // Snapshot for `ps`: index-th task, or nullptr past the end.
+    Task.It* at(U32 index) {
+        IrqGuard g
+        Task.It* t = tasks
+        while (t && index--) t = t->next
+        return t
+    }
+
+    static I64 __idleMain(U0* arg) {
+        (U0)arg
+        while (1) asm volatile ("sti; hlt")
+        return 0
+    }
+
+    // The boot context becomes the first task ("kernel": runs main(), the
+    // shell). Its frame is filled in by its first switch.
+    U0 __init() {
+        asm volatile ("mov %%cs, %0" : "=r"(kernelCs))
+        asm volatile ("mov %%ss, %0" : "=r"(kernelSs))
+        asm volatile ("fninit; fxsave64 (%0)" : : "r"(fxTemplate) : "memory")
+
+        Task.It* boot = (Task.It*)malloc(sizeof(Task.It))
+        new (boot) Task.It()
+        memcpy(boot->name, "kernel", 7)
+        boot->id = nextId++
+        boot->state = TASK_RUNNING
+        boot->fx = (U8*)malloc(512)
+        tasks = boot
+        current = boot
+
+        idle = spawn("idle", __idleMain, nullptr)
+    }
+}
+
+// ---- locks ---------------------------------------------------------------
+
+// Interrupts off for the guard's scope (and back to how they were): nothing
+// can switch tasks in between. For short sections only (heap, task list).
+class IrqGuard {
+    U64 flags = 0
+
+    constructor() {
+        asm volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory")
+    }
+
+    destructor() {
+        if (flags & 0x200) asm volatile ("sti" : : : "memory")
+    }
+}
+
+// Recursive lock for long sections (disk, shell output): waiting tasks yield
+// instead of turning interrupts off. A ticket lock: waiters get it in
+// arrival order. (An unfair lock starves everyone else: a task printing in a
+// loop is almost always holding it when preempted, and would retake it right
+// after each release.) Released automatically if its owner dies.
+//
+// A task waiting for it must not die: true here, as kills are deferred
+// while a program is inside the kernel API and kernel tasks never die.
+class Mutex {
+    Task.It* owner = nullptr
+    U32 depth = 0
+    volatile U32 nextTicket = 0
+    volatile U32 serving = 0
+
+    constructor() {
+        Scheduler.__registerMutex(this)
+    }
+
+    // Already ours: one level deeper (returns 1). Else draw a ticket.
+    U8 __take(U32* ticket) {
+        IrqGuard g
+        if (owner != nullptr && owner == Scheduler.__current()) {
+            depth++
+            return 1
+        }
+        *ticket = nextTicket
+        nextTicket = nextTicket + 1
+        return 0
+    }
+
+    U8 __acquire(U32 ticket) {
+        IrqGuard g
+        if (serving != ticket) return 0
+        owner = Scheduler.__current()
+        depth = 1
+        return 1
+    }
+
+    U0 lock() {
+        if (Scheduler.__current() == nullptr) return   // before the scheduler: one context
+        U32 ticket = 0
+        if (__take(&ticket)) return
+        while (!__acquire(ticket)) Scheduler.yield()
+    }
+
+    U0 unlock() {
+        if (Scheduler.__current() == nullptr) return
+        IrqGuard g
+        if (depth > 0 && --depth == 0) {
+            owner = nullptr
+            serving = serving + 1
+        }
+    }
+}
+
+// Holds a Mutex for its scope.
+class MutexGuard {
+    Mutex* m = nullptr
+
+    constructor(Mutex* mutex) {
+        m = mutex
+        m->lock()
+    }
+
+    destructor() {
+        m->unlock()
+    }
+}

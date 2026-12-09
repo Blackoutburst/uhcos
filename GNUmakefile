@@ -143,16 +143,39 @@ $(DATA_IMG):
 	dd if=/dev/zero of=$(DATA_IMG) bs=1M count=$(DATA_SIZE)
 	mformat -i $(DATA_IMG) -F -v DATA ::
 
-# Build every programs/<name>/ into <name>.elf with the SDK and copy it to
-# /bin/<name>.elf on the data disk, where the shell finds it as `<name>`.
+# Self-contained SDK for building programs on any machine, without this
+# repo: dist/unholy-sdk/ and dist/unholy-sdk.tar.gz. See sdk/README.md.
+SDK_DIST := dist/unholy-sdk
+
+.PHONY: sdk
+sdk: kernel/.deps-obtained
+	rm -rf $(SDK_DIST) dist/unholy-sdk.tar.gz
+	mkdir -p $(SDK_DIST)/bin $(SDK_DIST)/include $(SDK_DIST)/lib $(SDK_DIST)/uhc/std $(SDK_DIST)/licenses
+	cp sdk/unholy-cc $(SDK_DIST)/bin/
+	cp sdk/README.md $(SDK_DIST)/
+	cp sdk/include/*.h $(SDK_DIST)/include/
+	cp -R kernel/freestanding-c-hdrs/include $(SDK_DIST)/include/c
+	cp -R kernel/freestanding-cxx-hdrs/include $(SDK_DIST)/include/cxx
+	cp kernel/freestanding-c-hdrs/LICENSE $(SDK_DIST)/licenses/freestanding-c-hdrs.LICENSE
+	cp kernel/freestanding-cxx-hdrs/LICENSE $(SDK_DIST)/licenses/freestanding-cxx-hdrs.LICENSE
+	cp kernel/src/std/*.uhc $(SDK_DIST)/uhc/std/
+	cp sdk/uhc/runtime.uhc $(SDK_DIST)/uhc/
+	$(SDK_DIST)/bin/unholy-cc -c sdk/crt0.c -o $(SDK_DIST)/lib/crt0.o
+	$(SDK_DIST)/bin/unholy-cc -c sdk/string.c -o $(SDK_DIST)/lib/string.o
+	$(SDK_DIST)/bin/unholy-cc -c sdk/cxxrt.cpp -o $(SDK_DIST)/lib/cxxrt.o
+	COPYFILE_DISABLE=1 tar -czf dist/unholy-sdk.tar.gz -C dist unholy-sdk
+
+# Build every programs/<name>/ into <name>.elf with the SDK above (so the
+# SDK that gets shipped is the one tested) and copy it to /bin/<name>.elf on
+# the data disk, where the shell finds it as `<name>`.
 # Program names must fit FAT 8.3: at most 8 characters.
 .PHONY: programs
-programs: | $(DATA_IMG)
+programs: sdk | $(DATA_IMG)
 	@mdir -i $(DATA_IMG) ::/bin >/dev/null 2>&1 || mmd -i $(DATA_IMG) ::/bin
 	@set -e; for d in programs/*/; do \
 		n=$$(basename $$d); \
 		echo "  PROG $$n"; \
-		sdk/unholy-cc -o $$d$$n.elf $$(ls $$d*.c $$d*.cc $$d*.cpp 2>/dev/null); \
+		$(SDK_DIST)/bin/unholy-cc -o $$d$$n.elf $$(ls $$d*.c $$d*.cc $$d*.cpp $$d*.uhc 2>/dev/null); \
 		mcopy -o -i $(DATA_IMG) $$d$$n.elf ::/bin/$$n.elf; \
 	done
 endif
@@ -250,7 +273,7 @@ endif
 .PHONY: clean
 clean:
 	$(MAKE) -C kernel clean
-	rm -rf iso_root $(IMAGE_NAME).iso $(IMAGE_NAME).hdd
+	rm -rf iso_root $(IMAGE_NAME).iso $(IMAGE_NAME).hdd dist
 
 .PHONY: distclean
 distclean:

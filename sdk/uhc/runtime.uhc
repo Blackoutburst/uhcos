@@ -1,0 +1,17 @@
+// optional makes UHC program nicer to use
+
+#include <cstddef>
+#include <cstdint>
+#include <string.h>
+#include <unholy.h>
+
+U0 print(String str) {
+    __kapi->print((const I8*)str.handle)
+}
+
+namespace Panic {
+    [[noreturn]] U0 message(const I8* msg) {
+        print(String("panic: ") + msg)
+        exit(-1)
+    }
+}

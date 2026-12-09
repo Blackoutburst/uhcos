@@ -1,54 +1,132 @@
 #!/bin/sh
 # Build a program for UnholyC OS.
 #
-#   sdk/unholy-cc -o hello.elf hello.c [more.c more.cc ...] [-DFOO -O1 ...]
+#   unholy-cc -o hello.elf hello.c [more.c more.cpp more.uhc ...] [-DFOO -O1 ...]
+#   unholy-cc -c file.c -o file.o        compile only
 #
 # Output: a static position-independent x86-64 ELF (ET_DYN). The kernel
 # loads it anywhere in its heap and applies R_X86_64_RELATIVE relocations.
+# Copy it to /bin/<name>.elf on the OS disk and type <name> in the shell.
+#
+# Tools (override with environment variables):
+#   CC  C/C++ compiler: clang (default, any host) or a GCC that targets
+#       x86_64 ELF (x86_64-elf-gcc, or the system gcc on x86_64 Linux)
+#   LD  ELF linker: ld.lld (default), or GNU ld (x86_64-elf-ld, Linux ld)
+#   unholyc must be in PATH to build .uhc files.
 #
 # Flags that must match the kernel:
 #   -mno-red-zone  interrupts arrive on the same ring 0 stack and would
 #                  overwrite the 128 bytes below rsp.
 #   -mno-80387     the kernel does not set up the x87 FPU (long double).
+#
+# This script expects the SDK layout made by `make sdk`:
+#   bin/unholy-cc  include/{,c/,cxx/}  lib/*.o  uhc/{std/,runtime.uhc}
+# (Paths with spaces are not supported.)
 set -e
 
-SDK=$(cd "$(dirname "$0")" && pwd)
+SDK=$(cd "$(dirname "$0")/.." && pwd)
 CC=${CC:-clang}
 LD=${LD:-ld.lld}
 
-OUT=a.elf
+die() { echo "unholy-cc: $*" >&2; exit 1; }
+
+command -v "$CC" >/dev/null 2>&1 || die "compiler '$CC' not found (set CC=)"
+
+OUT=""
+COMPILE_ONLY=0
 SRCS=""
+UHCS=""
 FLAGS=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) OUT=$2; shift 2 ;;
+        -c) COMPILE_ONLY=1; shift ;;
         *.c|*.cc|*.cpp) SRCS="$SRCS $1"; shift ;;
+        *.uhc) UHCS="$UHCS $1"; shift ;;
         *) FLAGS="$FLAGS $1"; shift ;;
     esac
 done
-[ -n "$SRCS" ] || { echo "unholy-cc: no source files" >&2; exit 1; }
+[ -n "$SRCS$UHCS" ] || die "no source files"
 
-TMP=$(mktemp -d)
+# clang targets anything with --target; a GCC must already target x86_64 ELF.
+# GCC turns copy loops into memcpy calls even with -fno-builtin.
+case "$("$CC" --version 2>/dev/null)" in
+    *clang*) TOOL_FLAGS="--target=x86_64-unknown-none-elf" ;;
+    *)       TOOL_FLAGS="-fno-tree-loop-distribute-patterns" ;;
+esac
+
+COMMON="$TOOL_FLAGS -m64
+    -D__UNHOLY__=1
+    -ffreestanding -fno-builtin -nostdinc
+    -isystem $SDK/include
+    -isystem $SDK/include/c
+    -fPIE -fvisibility=hidden
+    -ffunction-sections -fdata-sections
+    -mno-red-zone -mno-80387
+    -fno-stack-protector -fno-stack-check
+    -fno-asynchronous-unwind-tables -fno-unwind-tables
+    -O2"
+C_FLAGS="-std=gnu11"
+CXX_FLAGS="-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+    -isystem $SDK/include/cxx"
+
+compile() {  # compile <src> <obj>
+    case "$1" in
+        *.c) LANG_FLAGS=$C_FLAGS ;;
+        *)   LANG_FLAGS=$CXX_FLAGS ;;
+    esac
+    # Flag lists are split on whitespace on purpose.
+    "$CC" $COMMON $LANG_FLAGS $FLAGS -c "$1" -o "$2"
+}
+
+if [ $COMPILE_ONLY = 1 ]; then
+    [ -z "$UHCS" ] || die "-c does not take .uhc files"
+    set -- $SRCS
+    [ $# = 1 ] || [ -z "$OUT" ] || die "-c with -o takes one source file"
+    for src in $SRCS; do
+        obj=${OUT:-$(basename "${src%.*}").o}
+        compile "$src" "$obj"
+    done
+    exit 0
+fi
+
+OUT=${OUT:-a.elf}
+command -v "$LD" >/dev/null 2>&1 || die "linker '$LD' not found (set LD=, e.g. LD=x86_64-elf-ld)"
+
+TMP=$(cd "$(mktemp -d)" && pwd -P)   # resolved: unholyc writes real paths
 trap 'rm -rf "$TMP"' EXIT
 
+# UnholyC: unholyc translates one directory tree at a time, so stage the
+# program's .uhc files with the std (uhc/std) and the program-side hooks
+# (uhc/runtime.uhc) in one tree, translate it to C++, and build the .cc it
+# produces. #line directives are pointed back at the original files.
+if [ -n "$UHCS" ]; then
+    command -v unholyc >/dev/null 2>&1 || die "unholyc not found in PATH (needed for .uhc files)"
+    mkdir -p "$TMP/uhc/std" "$TMP/uhc/sdk" "$TMP/gen"
+    cp "$SDK"/uhc/std/*.uhc "$TMP/uhc/std/"
+    cp "$SDK"/uhc/runtime.uhc "$TMP/uhc/sdk/"
+    LINEFIX="s|$TMP/uhc/std/|$SDK/uhc/std/|g; s|$TMP/uhc/sdk/|$SDK/uhc/|g"
+    for f in $UHCS; do
+        cp "$f" "$TMP/uhc/"
+        ABS=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
+        LINEFIX="$LINEFIX; s|$TMP/uhc/$(basename "$f")|$ABS|g"
+    done
+    unholyc "$TMP/uhc" "$TMP/gen" -I"$TMP/uhc" -ffreestanding >&2
+    find "$TMP/gen" -type f \( -name '*.cc' -o -name '*.hh' \) -exec sed -i.bak "$LINEFIX" {} +
+    SRCS="$SRCS $(find "$TMP/gen" -name '*.cc' | sort | tr '\n' ' ')"
+fi
+
 n=0
-for src in "$SDK/crt0.c" "$SDK/string.c" $SRCS; do
+OBJS=""
+for src in $SRCS; do
     n=$((n + 1))
-    "$CC" \
-        --target=x86_64-unknown-none-elf \
-        -D__UNHOLY__=1 \
-        -ffreestanding -nostdlibinc \
-        -isystem "$SDK/include" \
-        -fPIE -fvisibility=hidden \
-        -mno-red-zone -mno-80387 \
-        -fno-stack-protector -fno-stack-check \
-        -fno-asynchronous-unwind-tables -fno-unwind-tables \
-        -fno-exceptions -fno-rtti \
-        -Wno-unused-command-line-argument \
-        -O2 $FLAGS \
-        -c "$src" -o "$TMP/$n.o"
+    compile "$src" "$TMP/$n.o"
+    OBJS="$OBJS $TMP/$n.o"
 done
 
-"$LD" -pie --no-dynamic-linker -e _start \
+# crt0.o first (startup), the program, then the runtime (string.o: mem*,
+# cxxrt.o: new/delete...). --gc-sections drops what the program does not use;
+# .init_array / .fini_array are always kept.
+"$LD" -pie --no-dynamic-linker -e _start --gc-sections \
     -z max-page-size=0x1000 -z norelro \
-    -o "$OUT" "$TMP"/*.o
+    -o "$OUT" "$SDK/lib/crt0.o" $OBJS "$SDK/lib/string.o" "$SDK/lib/cxxrt.o"

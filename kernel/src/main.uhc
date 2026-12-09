@@ -127,6 +127,9 @@ extern "C" U0 kmain() {
         (*--ctor)()
     }
 
+    // The boot context becomes the "kernel" task (it runs main(): the shell).
+    Scheduler.__init()
+
     if (framebuffer_request.response == nullptr|| framebuffer_request.response->framebuffer_count < 1) {
         hcf()
     }
@@ -150,6 +153,8 @@ extern "C" U0 kmain() {
         if (ATA.isPresent(d) && FAT.mount(d) == 0) fsDrive = d
     }
     if (fsDrive < 0) Panic.message("no FAT32 disk found")
+
+    Interrupts.__enableIrqs()
 
     main()
     

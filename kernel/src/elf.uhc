@@ -1,20 +1,28 @@
 // ELF program loader.
 //
-// Runs x86-64 static PIE executables (ET_DYN) built with sdk/unholy-cc:
+// Runs x86-64 static PIE executables (ET_DYN) built with the SDK:
 //   1. read the whole file from FAT into memory
 //   2. copy every PT_LOAD segment into one heap block (zeroing .bss)
 //   3. apply R_X86_64_RELATIVE relocations (base + addend)
-//   4. call the entry point: int _start(const KernelApi*, int argc, char** argv)
+//   4. start a task that calls int _start(const KernelApi*, int argc, char** argv)
 //
-// Programs run in ring 0 on the kernel stack: no isolation, a crash in the
-// program is a crash of the OS. Limine maps the HHDM (and so the heap) RWX,
-// so the loaded code can run straight from the heap with no page table work.
+// Programs run in ring 0, each in its own task (own stack, preempted by the
+// timer), so a busy program does not freeze the rest of the OS. Limine maps
+// the HHDM (and so the heap) RWX: the code runs straight from the heap.
+//
+// Protection against accidents (not against a program that wants to break
+// the OS, which ring 0 allows anyway):
+//   - memory: every allocation made through the API is tagged with the
+//     task id; whatever is left when the task is reaped is freed.
+//   - crash: a CPU exception in a program task kills that task only.
+//   - kill (Ctrl+C): never in the middle of a kernel API call (the heap
+//     could be half updated): the kill then waits until the call returns.
 
 #define __UNHOLY_KERNEL__
-#include "../../sdk/include/unholy.h"
+#include <unholy.h>
 
 #define ELF_ERR_BAD_FORMAT  -30   // not an ELF, or not 64-bit little-endian x86-64
-#define ELF_ERR_NOT_PIE     -31   // ET_EXEC: build it with sdk/unholy-cc
+#define ELF_ERR_NOT_PIE     -31   // ET_EXEC: build it with the SDK
 #define ELF_ERR_BAD_RELOC   -32   // relocation type the loader does not handle
 #define ELF_ERR_TOO_BIG     -33
 
@@ -32,14 +40,79 @@
 namespace ELF {
     static const U32 MAX_FILE = 64 * 1024 * 1024
 
+    // Everything a loaded program needs, owned by its task (task->program).
+    namespace Program {
+        self {
+            U8* raw = nullptr       // heap block holding the image
+            U64 base = 0            // page-aligned start of the image
+            U64 span = 0
+            U64 slide = 0           // load address - link address
+            U64 entry = 0
+            I32 argc = 0
+            I8** argv = nullptr
+            KernelApi api
+        }
+    }
+
     static U16 __u16(const U8* p) { U16 v = 0; memcpy(&v, p, 2); return v }
     static U32 __u32(const U8* p) { U32 v = 0; memcpy(&v, p, 4); return v }
     static U64 __u64(const U8* p) { U64 v = 0; memcpy(&v, p, 8); return v }
 
-    // Kernel side of the program API.
-    static U0 __apiPrint(const char* str) { print((const I8*)str) }
-    static U0* __apiMalloc(unsigned long size) { return malloc(size) }
-    static U0 __apiFree(U0* ptr) { free(ptr) }
+    // ---- kernel side of the program API -------------------------------
+    // Every entry point is wrapped in __apiEnter / __apiLeave so a kill
+    // never lands in the middle of one.
+
+    static U0 __apiEnter() {
+        Task.It* me = Scheduler.__current()
+        me->apiDepth = me->apiDepth + 1
+    }
+
+    static U0 __apiLeave() {
+        Task.It* me = Scheduler.__current()
+        me->apiDepth = me->apiDepth - 1
+        if (me->apiDepth == 0 && me->killPending) {
+            me->killReason = TASK_KILL_SIGNAL
+            Scheduler.exit(-1)
+        }
+    }
+
+    static U0 __apiPrint(const char* str) {
+        __apiEnter()
+        print((const I8*)str)
+        __apiLeave()
+    }
+
+    static U0* __apiMalloc(unsigned long size) {
+        __apiEnter()
+        U0* p = Heap.mallocOwned(size, Scheduler.__current()->id)
+        __apiLeave()
+        return p
+    }
+
+    static U0 __apiFree(U0* ptr) {
+        __apiEnter()
+        free(ptr)
+        __apiLeave()
+    }
+
+    static U0 __apiSleep(unsigned long ms) {
+        __apiEnter()
+        Task.It* me = Scheduler.__current()
+        me->killableWait = 1    // holds nothing: can be killed while asleep
+        Scheduler.sleep(ms)
+        me->killableWait = 0
+        __apiLeave()
+    }
+
+    static U0 __apiYield() {
+        Scheduler.yield()
+    }
+
+    static unsigned long __apiUptime() {
+        return Scheduler.uptime()
+    }
+
+    // ---- loading ------------------------------------------------------
 
     // Check the ELF header. Returns 0 if this is a loadable static PIE.
     static I32 __checkHeader(const U8* file, U32 size) {
@@ -59,9 +132,8 @@ namespace ELF {
         return 0
     }
 
-    // Load `path` and run it. On success returns 0 and stores the
-    // program's return value in *exitCode; otherwise a FAT_ERR_* / ELF_ERR_*.
-    I32 run(const I8* path, I32 argc, const I8** argv, I32* exitCode) {
+    // Load the image of `path` into a new Program. Returns 0 or an error.
+    static I32 __load(const I8* path, Program.It** out) {
         FAT.Entry.It f
         I32 r = FAT.stat(path, &f)
         if (r) return r
@@ -147,29 +219,104 @@ namespace ELF {
         }
         free(file)
 
-        // 4. argv: private NUL-terminated copies, argv[argc] = nullptr.
-        I8** pargv = (I8**)malloc(sizeof(I8*) * (argc + 1))
+        Program.It* p = (Program.It*)malloc(sizeof(Program.It))
+        new (p) Program.It()
+        p->raw = raw
+        p->base = (U64)base
+        p->span = span
+        p->slide = slide
+        p->entry = slide + entry
+        *out = p
+        return 0
+    }
+
+    // Body of a program task.
+    static I64 __programMain(U0* arg) {
+        Program.It* p = (Program.It*)arg
+        UnholyEntry start = (UnholyEntry)p->entry
+        return start(&p->api, p->argc, (char**)p->argv)
+    }
+
+    // Load `path` and start it as a new task (running in parallel with the
+    // caller). The caller must ELF.reap it once Scheduler.isDead(task).
+    I32 spawn(const I8* path, I32 argc, const I8** argv, Task.It** out) {
+        Program.It* p = nullptr
+        I32 r = __load(path, &p)
+        if (r) return r
+
+        // argv: private NUL-terminated copies, argv[argc] = nullptr.
+        p->argc = argc
+        p->argv = (I8**)malloc(sizeof(I8*) * (argc + 1))
         for (I32 i = 0; i < argc; i++) {
             U64 n = 0
             while (argv[i][n]) n++
-            pargv[i] = (I8*)malloc(n + 1)
-            memcpy(pargv[i], argv[i], n + 1)
+            p->argv[i] = (I8*)malloc(n + 1)
+            memcpy(p->argv[i], argv[i], n + 1)
         }
-        pargv[argc] = nullptr
+        p->argv[argc] = nullptr
 
-        KernelApi api
-        api.version = UNHOLY_API_VERSION
-        api.size = sizeof(KernelApi)
-        api.print = __apiPrint
-        api.malloc = __apiMalloc
-        api.free = __apiFree
+        p->api.version = UNHOLY_API_VERSION
+        p->api.size = sizeof(KernelApi)
+        p->api.print = __apiPrint
+        p->api.malloc = __apiMalloc
+        p->api.free = __apiFree
+        p->api.sleep = __apiSleep
+        p->api.yield = __apiYield
+        p->api.uptime = __apiUptime
 
-        UnholyEntry start = (UnholyEntry)(slide + entry)
-        *exitCode = start(&api, argc, (char**)pargv)
+        // Name the task after the file.
+        U32 s = 0
+        for (U32 i = 0; path[i]; i++) if (path[i] == '/') s = i + 1
 
-        for (I32 i = 0; i < argc; i++) free(pargv[i])
-        free(pargv)
-        free(raw)
+        // Created with interrupts off so the task cannot start (and die)
+        // before ->program is set.
+        IrqGuard g
+        Task.It* t = Scheduler.spawn(path + s, __programMain, p)
+        t->program = p
+        *out = t
         return 0
+    }
+
+    static String __hex(U64 v) {
+        I8 buf[19]
+        I32 i = 18
+        buf[i] = 0
+        do { buf[--i] = "0123456789abcdef"[v & 15]; v >>= 4 } while (v)
+        buf[--i] = 'x'
+        buf[--i] = '0'
+        return String((const I8*)(buf + i))
+    }
+
+    // Free a dead program task and everything it owned. Returns its exit
+    // code; *why is "" for a normal exit, else why it died.
+    I64 reap(Task.It* t, String* why) {
+        Program.It* p = (Program.It*)t->program
+        *why = ""
+        if (t->killReason == TASK_KILL_SIGNAL) {
+            *why = "killed"
+        } else if (t->killReason != TASK_KILL_NONE) {
+            String msg = String("crashed: ") + Interrupts.__name(t->killReason)
+            if (t->killRip >= p->base && t->killRip < p->base + p->span)
+                msg += String(" at ") + __hex(t->killRip - p->slide) + " (program address)"
+            else
+                msg += String(" in kernel code at ") + __hex(t->killRip)
+            if (t->killReason == 14) msg += String(", accessing ") + __hex(t->killCr2)
+            *why = msg
+        }
+
+        U32 id = t->id
+        I64 code = Scheduler.reap(t)
+
+        for (I32 i = 0; i < p->argc; i++) free(p->argv[i])
+        free(p->argv)
+        free(p->raw)
+        p->~It()
+        free(p)
+
+        // Whatever is still tagged with this task was leaked (or held when
+        // it was killed).
+        U64 leaked = Heap.freeOwner(id)
+        if (leaked && why->length == 0) *why = String("reclaimed ") + leaked + " leaked bytes"
+        return code
     }
 }

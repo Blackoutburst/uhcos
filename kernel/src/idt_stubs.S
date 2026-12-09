@@ -53,6 +53,13 @@ ISR_ERR   29    // #VC VMM communication
 ISR_ERR   30    // #SX security
 ISR_NOERR 31
 
+ISR_NOERR 129   // Scheduler.yield (int $0x81)
+
+// Hardware interrupts, PIC remapped to 32..47 (see Interrupts.__initPic)
+.irp n, 32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47
+ISR_NOERR \n
+.endr
+
 isr_common:
     pushq %rax
     pushq %rbx
@@ -73,6 +80,7 @@ isr_common:
     movq %rsp, %rdi         // arg 1 = pointer to the saved frame
     cld                     // the C ABI requires the direction flag cleared
     call interrupt_dispatch
+    movq %rax, %rsp         // frame to resume: another task's = context switch
 
     popq %r15
     popq %r14
@@ -96,6 +104,6 @@ isr_common:
 .section .rodata
 .global isr_stub_table
 isr_stub_table:
-.irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+.irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47
     .quad isr\n
 .endr

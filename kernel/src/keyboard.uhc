@@ -128,6 +128,12 @@
 
 #define KEY_EXTENDED      0x80
 #define RELEASE_CODE      0x80
+
+// Event.modifiers bits (state when the event happened)
+#define MOD_SHIFT 0x01
+#define MOD_CTRL  0x02
+#define MOD_ALT   0x04
+#define MOD_CAPS  0x08
 #define EXTENDED_PREFIX   0xE0
 #define PAUSE_PREFIX      0xE1
 
@@ -135,10 +141,6 @@ namespace Keyboard {
     static const I32 KEYS_COUNT = 256
     static const I32 EVENT_QUEUE_SIZE = 64
 
-    static const U8 MOD_SHIFT = 0x01
-    static const U8 MOD_CTRL  = 0x02
-    static const U8 MOD_ALT   = 0x04
-    static const U8 MOD_CAPS  = 0x08
 
     namespace Key {
         self {
@@ -259,8 +261,50 @@ namespace Keyboard {
         __set_key(code, pressed)
     }
 
+    // ---- IRQ 1 ------------------------------------------------------------
+    // The interrupt only queues raw scancode bytes; __begin decodes them in
+    // the shell's loop as before (pressed/released are per frame, so
+    // decoding must stay there).
+
+    static volatile U8 irqBytes[256] = { 0 }
+    static volatile U8 irqHead = 0      // U8 indices wrap at 256 by themselves
+    static volatile U8 irqTail = 0
+
+    __attribute__((target("general-regs-only")))
+    U0 __irq() {
+        U8 status
+        // Bit 5: the byte is from the mouse, leave it to Mouse.__irq.
+        while (((status = IOPort.in(0x64)) & 1) && !(status & 0x20)) {
+            U8 b = IOPort.in(0x60)
+            if ((U8)(irqTail + 1) != irqHead) {   // drop the byte if full
+                irqBytes[irqTail] = b
+                irqTail = irqTail + 1
+            }
+        }
+    }
+
+    // Make sure the PS/2 controller raises IRQ 1 (firmware may leave it off).
+    static U0 __ctrlWaitWrite() { for (I32 i = 0; i < 100000 && (IOPort.in(0x64) & 2); i++) {} }
+    static U0 __ctrlWaitRead() { for (I32 i = 0; i < 100000 && !(IOPort.in(0x64) & 1); i++) {} }
+
+    U0 __initIrq() {
+        while (IOPort.in(0x64) & 1) IOPort.in(0x60)   // drop stale bytes
+        __ctrlWaitWrite()
+        IOPort.out(0x64, 0x20)                        // read config byte
+        __ctrlWaitRead()
+        U8 config = IOPort.in(0x60)
+        __ctrlWaitWrite()
+        IOPort.out(0x64, 0x60)                        // write config byte
+        __ctrlWaitWrite()
+        IOPort.out(0x60, config | 0x01)               // bit 0: keyboard IRQ on
+    }
+
     U0 __begin() {
-        while (IOPort.in(0x64) & 1) __handle_byte(IOPort.in(0x60))
+        while (irqHead != irqTail) {
+            U8 b = irqBytes[irqHead]
+            irqHead = irqHead + 1
+            __handle_byte(b)
+        }
     }
 
     U0 __end() {

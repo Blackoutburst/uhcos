@@ -11,3 +11,4 @@
 /data.img
 /ovmf-vars-*.fd
 *.elf
+/dist

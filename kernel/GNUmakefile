@@ -126,6 +126,7 @@ override CPPFLAGS_C := \
     -nostdinc \
     -I src \
     -I limine-protocol/include \
+    -I ../sdk/include \
     -isystem freestanding-c-hdrs/include \
     $(CPPFLAGS) \
     -MD \

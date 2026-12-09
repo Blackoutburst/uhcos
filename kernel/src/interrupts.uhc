@@ -60,7 +60,8 @@ namespace Interrupts {
 
     U0 __init() {
         U16 cs = __code_selector()
-        for (I32 i = 0; i < 32; i++) __set_gate(i, isr_stub_table[i], cs)
+        for (I32 i = 0; i < 48; i++) __set_gate(i, isr_stub_table[i], cs)
+        __set_gate(TASK_YIELD_VECTOR, (U64)isr129, cs)   // Scheduler.yield
 
         U64 base = (U64)idt
         idtr[0] = sizeof(idt) - 1
@@ -71,13 +72,124 @@ namespace Interrupts {
 
         asm volatile ("lidt %0" : : "m"(idtr))
     }
+
+    // ---- 8259 PIC -------------------------------------------------------
+    // By default IRQ 0..7 land on vectors 8..15, on top of CPU exceptions.
+    // Remap IRQ 0..15 to vectors 32..47 and mask everything except the
+    // timer (IRQ 0), keyboard (IRQ 1), cascade (IRQ 2) and mouse (IRQ 12).
+
+    #define PIC1_CMD   0x20
+    #define PIC1_DATA  0x21
+    #define PIC2_CMD   0xA0
+    #define PIC2_DATA  0xA1
+    #define IRQ_BASE   32
+
+    static U0 __ioWait() { IOPort.out(0x80, 0) }
+
+    // Limine leaves the local APIC on, with LINT0 (where the 8259 PIC is
+    // wired) masked: PIC interrupts would never reach the CPU. Disable the
+    // local APIC globally (IA32_APIC_BASE bit 11): the CPU then takes PIC
+    // interrupts directly on its INTR pin. Fine for a single core kernel.
+    static U0 __disableLapic() {
+        U32 lo, hi
+        asm volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x1B))
+        lo &= ~(U32)(1 << 11)
+        asm volatile ("wrmsr" : : "a"(lo), "d"(hi), "c"(0x1B))
+    }
+
+    static U0 __initPic() {
+        __disableLapic()
+        IOPort.out(PIC1_CMD, 0x11)   // ICW1: init, ICW4 follows
+        __ioWait()
+        IOPort.out(PIC2_CMD, 0x11)
+        __ioWait()
+        IOPort.out(PIC1_DATA, IRQ_BASE)   // ICW2: vector offsets
+        __ioWait()
+        IOPort.out(PIC2_DATA, IRQ_BASE + 8)
+        __ioWait()
+        IOPort.out(PIC1_DATA, 4)     // ICW3: slave on IRQ 2
+        __ioWait()
+        IOPort.out(PIC2_DATA, 2)
+        __ioWait()
+        IOPort.out(PIC1_DATA, 1)     // ICW4: 8086 mode
+        __ioWait()
+        IOPort.out(PIC2_DATA, 1)
+        __ioWait()
+
+        IOPort.out(PIC1_DATA, 0xF8)   // IRQ 0, 1, 2 unmasked
+        IOPort.out(PIC2_DATA, 0xEF)   // IRQ 12 unmasked
+    }
+
+    // End of interrupt, so the PIC delivers the next one.
+    __attribute__((target("general-regs-only")))
+    U0 __eoi(U64 vector) {
+        if (vector >= IRQ_BASE + 8) IOPort.out(PIC2_CMD, 0x20)
+        IOPort.out(PIC1_CMD, 0x20)
+    }
+
+    // A masked or vanished IRQ can still show up as IRQ 7 / 15 ("spurious"):
+    // the PIC's in-service register then has no bit set for it.
+    __attribute__((target("general-regs-only")))
+    static U8 __spurious(U64 vector) {
+        U16 cmd = vector == IRQ_BASE + 7 ? PIC1_CMD : PIC2_CMD
+        IOPort.out(cmd, 0x0B)   // read ISR
+        return !(IOPort.in(cmd) & 0x80)
+    }
+
+    // PIT channel 0: periodic IRQ 0 at PIT_TICK_HZ, the scheduler's clock.
+    #define PIT_TICK_HZ 1000
+
+    static U0 __initPit() {
+        U16 divisor = (U16)(PIT_HZ / PIT_TICK_HZ)
+        IOPort.out(0x43, 0x34)                // channel 0, lo/hi byte, mode 2
+        IOPort.out(0x40, divisor & 0xFF)
+        IOPort.out(0x40, divisor >> 8)
+    }
+
+    // Called once the kernel is ready for hardware interrupts.
+    U0 __enableIrqs() {
+        __initPic()
+        __initPit()
+        Keyboard.__initIrq()
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        Mouse.__init((I32)fbs[0], (I32)fbs[1])
+        asm volatile ("sti")
+    }
 }
 
 extern "C" U64 isr_stub_table[]
+extern "C" U0 isr129()
 
+// Called by every interrupt stub with the registers it saved. Returns the
+// frame to resume: the same one, or another task's (= context switch).
 __attribute__((target("general-regs-only")))
-extern "C" U0 interrupt_dispatch(Interrupts.Frame.It* frame) {
-    if (frame->vector == 3) return
+extern "C" Interrupts.Frame.It* interrupt_dispatch(Interrupts.Frame.It* frame) {
+    U64 v = frame->vector
+
+    if (v == TASK_YIELD_VECTOR) return Scheduler.__switch(frame)
+
+    if (v >= IRQ_BASE && v < IRQ_BASE + 16) {
+        if ((v == IRQ_BASE + 7 || v == IRQ_BASE + 15) && Interrupts.__spurious(v)) {
+            if (v == IRQ_BASE + 15) IOPort.out(PIC1_CMD, 0x20)  // master did see IRQ 2
+            return frame
+        }
+        if (v == IRQ_BASE + 1) Keyboard.__irq()
+        if (v == IRQ_BASE + 12) Mouse.__irq()
+        Interrupts.__eoi(v)
+        if (v == IRQ_BASE) return Scheduler.__tick(frame)
+        return frame
+    }
+
+    if (v == 3) return frame
+
+    // A CPU exception in a program task: that task dies, the OS goes on.
+    Task.It* t = Scheduler.__current()
+    if (t && t->program) {
+        U64 cr2
+        asm volatile ("mov %%cr2, %0" : "=r"(cr2))
+        return Scheduler.__crash(frame, v, cr2)
+    }
 
     Panic.exception(frame)
 }

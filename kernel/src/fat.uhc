@@ -50,6 +50,10 @@ namespace FAT {
         }
     }
 
+    // One task at a time in the filesystem (and the ATA driver under it):
+    // every public function holds it. Recursive, so they can call each other.
+    static Mutex fsLock
+
     static U8 mounted = 0
     static I32 drive = 0
     static U32 spc = 0           // sectors per cluster
@@ -447,6 +451,7 @@ namespace FAT {
     }
 
     I32 mount(I32 drv) {
+        MutexGuard g = MutexGuard(&fsLock)
         mounted = 0
         drive = drv
         fatBufLba = FAT_NO_LBA
@@ -501,12 +506,14 @@ namespace FAT {
     U8 isMounted() { return mounted }
 
     I32 stat(const I8* path, Entry* out) {
+        MutexGuard g = MutexGuard(&fsLock)
         if (!mounted) return FAT_ERR_NOT_MOUNTED
         return __resolve(path, __strlen(path), out)
     }
 
     // Entry number `index` of directory `path`; FAT_ERR_END past the last one.
     I32 readDir(const I8* path, U32 index, Entry* out) {
+        MutexGuard g = MutexGuard(&fsLock)
         Entry dir
         I32 r = stat(path, &dir)
         if (r) return r
@@ -516,6 +523,7 @@ namespace FAT {
 
     // Read up to `len` bytes at `offset`. Returns bytes read (0 at end of file).
     I64 read(const I8* path, U32 offset, U8* buf, U32 len) {
+        MutexGuard g = MutexGuard(&fsLock)
         Entry f
         I32 r = stat(path, &f)
         if (r) return r
@@ -562,6 +570,7 @@ namespace FAT {
     // Write `len` bytes at `offset` (<= file size), growing the file as needed.
     // The file must exist (see create / writeFile). Returns bytes written.
     I64 write(const I8* path, U32 offset, const U8* buf, U32 len) {
+        MutexGuard g = MutexGuard(&fsLock)
         Entry f
         I32 r = stat(path, &f)
         if (r) return r
@@ -631,6 +640,7 @@ namespace FAT {
 
     // Create an empty file. FAT_ERR_EXISTS if something has that name.
     I32 create(const I8* path) {
+        MutexGuard g = MutexGuard(&fsLock)
         if (!mounted) return FAT_ERR_NOT_MOUNTED
         Entry parent, existing
         U8 name11[11]
@@ -648,6 +658,7 @@ namespace FAT {
 
     // Cut a file down to 0 bytes and release its clusters.
     I32 truncate(const I8* path) {
+        MutexGuard g = MutexGuard(&fsLock)
         Entry f
         I32 r = stat(path, &f)
         if (r) return r
@@ -662,6 +673,7 @@ namespace FAT {
 
     // Replace the whole content of `path`, creating the file if needed.
     I64 writeFile(const I8* path, const U8* buf, U32 len) {
+        MutexGuard g = MutexGuard(&fsLock)
         I32 r = create(path)
         if (r && r != FAT_ERR_EXISTS) return r
         r = truncate(path)
@@ -670,6 +682,7 @@ namespace FAT {
     }
 
     I32 mkdir(const I8* path) {
+        MutexGuard g = MutexGuard(&fsLock)
         if (!mounted) return FAT_ERR_NOT_MOUNTED
         Entry parent, existing
         U8 name11[11]
@@ -699,6 +712,7 @@ namespace FAT {
     }
 
     U8 isDir(const I8* path) {
+        MutexGuard g = MutexGuard(&fsLock)
         FAT.Entry.It f
         I32 r = FAT.stat(path, &f)
         if (r) return 0
@@ -708,6 +722,7 @@ namespace FAT {
 
     // Delete a file, or an empty directory.
     I32 remove(const I8* path) {
+        MutexGuard g = MutexGuard(&fsLock)
         Entry f, child
         I32 r = stat(path, &f)
         if (r) return r

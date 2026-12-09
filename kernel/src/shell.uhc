@@ -22,6 +22,14 @@ namespace Shell {
     static String prefix = computer + currentPath + " " + inputSymbol
     static StaticList<String, OUTPUT_SIZE> commands
     static StaticList<String, OUTPUT_SIZE> output
+    // Programs print from their own tasks: output is shared, so locked.
+    static Mutex outputLock
+
+    // Running programs. The foreground one owns the prompt and Ctrl+C;
+    // `prog &` ones run in the background. Reaped in __pollJobs.
+    static const U32 MAX_JOBS = 16
+    static StaticList<Task.It*, MAX_JOBS> jobs
+    static Task.It* foreground = nullptr
     static String msg = ""
     static String draft = ""
     
@@ -42,17 +50,45 @@ namespace Shell {
     }
 
     U0 __output(String str) {
+        MutexGuard g = MutexGuard(&outputLock)
         forEach(str.split("\n")) { (p) ->
             if (output.size() == output.capacity()) output.removeAt(0)
             output.push(p)
         }
     }
 
+    static U0 __pollJobs() {
+        for (U64 i = 0; i < jobs.size(); ) {
+            Task.It* t = jobs[i]
+            if (!Scheduler.isDead(t)) { i++; continue }
+            jobs.removeAt(i)
+
+            String name = String((const I8*)t->name)
+            U32 id = t->id
+            U8 wasForeground = t == foreground
+            String why
+            I64 code = ELF.reap(t, &why)
+
+            String tag = wasForeground ? String("") : String("[") + id + " " + name + "] "
+            if (why.length) print(String(C_ORANGE) + tag + why)
+            if (code != 0 || !wasForeground) print(String(C_ORANGE) + tag + "exit code " + code)
+            if (wasForeground) foreground = nullptr
+        }
+    }
+
     U0 update() {
+        __pollJobs()
+
         Keyboard.Event.It e
         while (Keyboard.poll(&e)) {
             if (!e.pressed) continue
             lastKeyTime = Clock.ms()
+
+            // While a foreground program runs, the prompt is its: only Ctrl+C.
+            if (foreground) {
+                if (e.code == KEY_C && (e.modifiers & MOD_CTRL)) Scheduler.kill(foreground)
+                continue
+            }
 
             if (e.code == KEY_LEFT && cursorPosition > 0)
                 cursorPosition--
@@ -97,6 +133,30 @@ namespace Shell {
         }
     }
 
+    static U0 __clearOutput() {
+        MutexGuard g = MutexGuard(&outputLock)
+        output.clear()
+    }
+
+    static U0 __renderOutput(I32 y, F32 fontHeight) {
+        MutexGuard g = MutexGuard(&outputLock)
+        for (I64 i = (I64)output.size() - 1; i >= 0 && y > 0; i--) {
+            y -= fontHeight
+            Graphics.Font.coloredText(output[i], 0, y, fontScale, fontSpacing)
+        }
+    }
+
+    // Mouse cursor, red while a button is held.
+    static U0 __renderCursor() {
+        if (!Mouse.isPresent()) return
+        I32 x = Mouse.x()
+        I32 y = Mouse.y()
+        U8 g = Mouse.buttons() ? 0 : 255
+        Graphics.quad(x, y, 2, 12, {255, g, g})
+        Graphics.quad(x, y, 8, 2, {255, g, g})
+        Graphics.quad(x, y, 6, 6, {255, g, g})
+    }
+
     U0 render() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
@@ -106,13 +166,13 @@ namespace Shell {
         I32 msgY = y + fontHeight / 2
         Graphics.quad(0, y, fbs[0], 1, {255})
 
-        Graphics.Font.coloredText(prefix + " " + msg, 0, msgY, fontScale, fontSpacing)
+        if (!foreground) Graphics.Font.coloredText(prefix + " " + msg, 0, msgY, fontScale, fontSpacing)
 
-        for (I64 i = (I64)output.size() - 1; i >= 0 && y > 0; i--) {
-            y -= fontHeight
-            Graphics.Font.coloredText(output[i], 0, y, fontScale, fontSpacing)
-        }
-        
+        __renderOutput(y, fontHeight)
+        __renderCursor()
+
+        if (foreground) return
+
         if ((((Clock.ms() - lastKeyTime) / (BLINK_SPEED/2)) % 2) == 0) {
             I32 step = Graphics.Font.advance(fontScale, fontSpacing)
             I32 x = cursorPosition * step + step / 4 + prefixWidth
@@ -197,21 +257,61 @@ namespace Shell {
         return ""
     }
 
-    // Returns 0 if no program named `cmd` exists.
+    // Start the program for `cmd` as a task: in the foreground, or in the
+    // background with a last argument "&". Returns 0 if there is no such program.
     static U8 __runProgram(Args args) {
         String path = __findProgram(args.argv[0])
         if (path.length == 0) return 0
 
-        const I8** argv = (const I8**)malloc(sizeof(I8*) * args.argc)
-        for (I32 i = 0; i < args.argc; i++) argv[i] = (const I8*)args.argv[i].handle
+        I32 argc = args.argc
+        U8 background = argc > 1 && args.argv[argc - 1] == "&"
+        if (background) argc--
 
-        I32 exitCode = 0
-        I32 r = ELF.run((const I8*)path.handle, args.argc, argv, &exitCode)
+        if (jobs.size() == MAX_JOBS) {
+            print(String(C_RED + "exec: " + C_ORANGE) + "too many jobs")
+            return 1
+        }
+
+        const I8** argv = (const I8**)malloc(sizeof(I8*) * argc)
+        for (I32 i = 0; i < argc; i++) argv[i] = (const I8*)args.argv[i].handle
+
+        Task.It* t = nullptr
+        I32 r = ELF.spawn((const I8*)path.handle, argc, argv, &t)
         free(argv)
 
-        if (r) print(String(C_RED + "exec: " + C_ORANGE) + __err(r))
-        else if (exitCode != 0) print(String(C_ORANGE + "exit code ") + exitCode)
+        if (r) {
+            print(String(C_RED + "exec: " + C_ORANGE) + __err(r))
+            return 1
+        }
+        jobs.push(t)
+        if (background) print(String(C_GRAY) + "[" + t->id + " " + (const I8*)t->name + "] started")
+        else foreground = t
         return 1
+    }
+
+    static const I8* __stateName(U8 state) {
+        switch (state) {
+            case TASK_READY:    return "ready"
+            case TASK_RUNNING:  return "running"
+            case TASK_SLEEPING: return "sleeping"
+            case TASK_DEAD:     return "dead"
+        }
+        return "?"
+    }
+
+    static U0 __ps() {
+        print(String(C_GRAY) + "ID   STATE     CPU(ms)  NAME")
+        for (U32 i = 0; ; i++) {
+            Task.It* t = Scheduler.at(i)
+            if (!t) break
+            String id = String("") + t->id
+            String st = __stateName(t->state)
+            String cpu = String("") + t->cpuTicks
+            while (id.length < 5) id += " "
+            while (st.length < 10) st += " "
+            while (cpu.length < 9) cpu += " "
+            print(id + st + cpu + (const I8*)t->name + (t->program ? "" : " (kernel)"))
+        }
     }
 
     U0 exec(String line) {
@@ -219,7 +319,28 @@ namespace Shell {
         String cmd = args.argv[0]
 
         if (cmd == "clear") {
-            output.clear()
+            __clearOutput()
+        } else if (cmd == "ps") {
+            __ps()
+        } else if (cmd == "kill") {
+            if (args.argc < 2) {
+                print(C_RED + "kill: " + C_ORANGE + "missing argument <id>")
+                return
+            }
+            U32 id = (U32)atoi(args.argv[1])
+            U8 found = 0
+            for (U64 i = 0; i < jobs.size(); i++) {
+                if (jobs[i]->id == id) {
+                    Scheduler.kill(jobs[i])
+                    found = 1
+                }
+            }
+            if (!found) {
+                Task.It* t = nullptr
+                for (U32 i = 0; Scheduler.at(i); i++) if (Scheduler.at(i)->id == id) t = Scheduler.at(i)
+                if (t && !t->program) print(String(C_RED + "kill: " + C_ORANGE) + id + " is a kernel task (" + (const I8*)t->name + "), can't kill")
+                else print(C_RED + "kill: " + C_ORANGE + "no such job (see ps)")
+            }
         } else if (cmd == "cd") {
             if (args.argc == 1) {
                 previousPath = currentPath 
@@ -308,4 +429,12 @@ namespace Shell {
             __check(FAT.remove((const I8*)path.handle))
         } else if (!__runProgram(args)) print(String(C_RED + "unknown command: ") + C_ORANGE + cmd)
     }
+}
+
+U0 print(String str) {
+    Shell.__output(str)
+}
+
+U0 print(const I8* str) {
+    Shell.__output(String(str))
 }
