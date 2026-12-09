@@ -182,7 +182,48 @@ namespace Graphics {
         }
 
         F32 textWidth(String str, F32 scale, I32 spacing) {
-            return str.length * advance(scale, spacing)
+            String nstr = str
+            for (I32 i = 0; nstr[i]; i++) {
+                if (nstr[i] == 'c' && i+11 < str.length && nstr[i+1] == '[' && nstr[i+11] == ';') {
+                    for (I32 j = 0; j < 12; j++) {
+                        nstr.removeAt(i)
+                    }
+                }
+            }
+            
+            return nstr.length * advance(scale, spacing)
+        }
+
+        // This is art
+        U0 coloredText(String str, I32 x, I32 y, F32 scale, I32 spacing) {
+            Vector3 color = {255}
+            String nstr = str
+            I32 step = advance(scale, spacing)
+            I32 strIndex = 0
+            for (I32 i = 0; str[i]; i++) {
+                if (nstr[i] == 'c' && i+11 < str.length && nstr[i+1] == '[' && nstr[i+11] == ';') {
+                    i+=2
+                    String tmp = ""
+                    tmp += (I8)nstr[i++] 
+                    tmp += (I8)nstr[i++]
+                    tmp += (I8)nstr[i++]
+                    color.x = atoi(tmp)
+                    tmp = ""
+                    tmp += (I8)nstr[i++] 
+                    tmp += (I8)nstr[i++]
+                    tmp += (I8)nstr[i++]
+                    color.y = atoi(tmp)
+                    tmp = ""
+                    tmp += (I8)nstr[i++] 
+                    tmp += (I8)nstr[i++]
+                    tmp += (I8)nstr[i++]
+                    color.z = atoi(tmp)
+                    i++
+                }
+                
+                font(str[i], x + strIndex * step, y, scale, color)
+                strIndex++
+            }
         }
 
         U0 text(String str, I32 x, I32 y, F32 scale, Vector3<I32> color, I32 spacing) {
