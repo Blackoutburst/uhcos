@@ -112,6 +112,35 @@ namespace ELF {
         return Scheduler.uptime()
     }
 
+    // Windows belong to the calling task: WindowServer uses
+    // Scheduler.__current(), which is the program while it is in here.
+    static unsigned long __apiCreateWindow(const I8* title, I32 x, I32 y, I32 width, I32 height) {
+        __apiEnter()
+        U64 id = WindowServer.createWindow(String(title), x, y, width, height)
+        __apiLeave()
+        return id
+    }
+
+    static U0 __apiDestroyWindow(unsigned long id) {
+        __apiEnter()
+        WindowServer.destroyWindow(id)
+        __apiLeave()
+    }
+
+    static unsigned int* __apiWindowBuffer(unsigned long id) {
+        __apiEnter()
+        U32* b = WindowServer.windowBuffer(id)
+        __apiLeave()
+        return b
+    }
+
+    static unsigned int* __apiSwapWindow(unsigned long id) {
+        __apiEnter()
+        U32* b = WindowServer.swapWindow(id)
+        __apiLeave()
+        return b
+    }
+
     // ---- loading ------------------------------------------------------
 
     // Check the ELF header. Returns 0 if this is a loadable static PIE.
@@ -263,6 +292,10 @@ namespace ELF {
         p->api.sleep = __apiSleep
         p->api.yield = __apiYield
         p->api.uptime = __apiUptime
+        p->api.createWindow = __apiCreateWindow
+        p->api.destroyWindow = __apiDestroyWindow
+        p->api.windowBuffer = __apiWindowBuffer
+        p->api.swapWindow = __apiSwapWindow
 
         // Name the task after the file.
         U32 s = 0

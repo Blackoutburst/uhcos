@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define UNHOLY_API_VERSION 2
+#define UNHOLY_API_VERSION 3
 
 typedef struct KernelApi {
     unsigned int version;   // UNHOLY_API_VERSION the kernel was built with
@@ -29,6 +29,13 @@ typedef struct KernelApi {
     void  (*sleep)(unsigned long ms);    // let other tasks run for at least ms
     void  (*yield)(void);                // let other tasks run now
     unsigned long (*uptime)(void);       // ms since the scheduler started
+
+    // v3: windows. A window is an id (0 = failed); it is destroyed with the
+    // program if not before. Pixels are 0xRRGGBB, width * height of them.
+    unsigned long (*createWindow)(const char* title, int x, int y, int width, int height);
+    void          (*destroyWindow)(unsigned long id);
+    unsigned int* (*windowBuffer)(unsigned long id);  // draw the next frame here
+    unsigned int* (*swapWindow)(unsigned long id);    // show it; returns the next buffer
 } KernelApi;
 
 // Signature of a program's entry point (_start, provided by crt0).
@@ -55,6 +62,12 @@ static inline void  free(void* ptr)           { __kapi->free(ptr); }
 static inline void  sleep(unsigned long ms)   { __kapi->sleep(ms); }
 static inline void  yield(void)               { __kapi->yield(); }
 static inline unsigned long uptime(void)      { return __kapi->uptime(); }
+static inline unsigned long createWindow(const char* title, int x, int y, int width, int height) {
+    return __kapi->createWindow(title, x, y, width, height);
+}
+static inline void destroyWindow(unsigned long id)         { __kapi->destroyWindow(id); }
+static inline unsigned int* windowBuffer(unsigned long id) { return __kapi->windowBuffer(id); }
+static inline unsigned int* swapWindow(unsigned long id)   { return __kapi->swapWindow(id); }
 #endif
 
 #ifdef __cplusplus

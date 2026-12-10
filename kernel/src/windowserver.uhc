@@ -1,0 +1,180 @@
+#define WINDOW_STATUS_CREATED    0
+#define WINDOW_STATUS_OPEN       1
+#define WINDOW_STATUS_CLOSED     2
+
+#define WINDOW_MAX 64
+
+class Window {
+    U64 id = 0
+    Task.It* task = nullptr
+    String title = "UHC Window"
+    I32 x = 0
+    I32 y = 0
+    I32 width = 800
+    I32 height = 600
+    U8 decoration = 0
+    U8 fullscreen = 0
+    U32* buffer = nullptr
+    U32 status = WINDOW_STATUS_CREATED
+    U8 isDirty = 0
+    U32* __frontbuffer = nullptr
+
+    tostring "[%s], [%i, %i], [%i, %i], decoration: %i, status: %i", title.handle, x, y, width, height, decoration, status
+
+    constructor(String title, I32 x, I32 y, I32 width, I32 height) {
+        this.title = title
+        this.x = x
+        this.y = y
+        this.width = width
+        this.height = height
+
+        U64 bytes = sizeof(U32) * width * height
+        __frontbuffer = (U32*)malloc(bytes)
+        buffer = (U32*)malloc(bytes)
+        memset(__frontbuffer, 0, bytes)
+        memset(buffer, 0, bytes)
+    }
+
+    destructor() {
+        free(buffer)
+        free(__frontbuffer)
+    }
+
+    U0 close() {
+        status = WINDOW_STATUS_CLOSED
+    }
+
+    U0 open() {
+        status = WINDOW_STATUS_OPEN
+    }
+
+    U8 isOpen() {
+        return status == WINDOW_STATUS_OPEN
+    }
+
+    U0 swap() {
+        U32* tmp = __frontbuffer
+        __frontbuffer = buffer
+        buffer = tmp
+        if (status == WINDOW_STATUS_OPEN) isDirty = 1
+    }
+}
+
+namespace WindowServer {
+    static Mutex lock
+
+    static U64 __id = 0
+    static StaticList<Window*, WINDOW_MAX> windows
+
+    static I64 __main(unused U0* arg) {
+
+        while (1) {
+            Keyboard.__begin()
+
+            Shell.update()
+
+            Graphics.clear()
+
+            Shell.render()
+
+            drawWindow()
+
+            drawMouseCursor()
+
+            Graphics.swap()
+
+            Keyboard.__end()
+
+            //60 fps
+            Scheduler.sleep(16)
+        }
+    }
+
+    U0 drawMouseCursor() {
+        if (!Mouse.isPresent()) return
+        I32 x = Mouse.x()
+        I32 y = Mouse.y()
+        U8 g = Mouse.buttons() ? 0 : 255
+        Graphics.quad(x, y, 14, 14, {255, g, g})
+        Graphics.quad(x + 2, y + 2, 10, 10, {0, 0, 0})
+    }
+
+    static Window* __find(U64 id) {
+        Task.It* me = Scheduler.__current()
+        for (U64 i = 0; i < windows.size(); i++) {
+            Window* w = windows[i]
+            if (w->id == id && w->task == me) return w
+        }
+        return nullptr
+    }
+
+    static U0 __remove(U64 index) {
+        Window* w = windows[index]
+        windows.removeAt(index)
+        w->~Window()
+        free(w)
+    }
+
+    U0 drawWindow() {
+        for (U64 i = 0; i < windows.size(); i++) {
+            Window* w = windows[i]
+            if (!w->isDirty) continue
+            Graphics.quad(w->x-5, w->y-40, w->width + 10, 40, {200}) // TOP OUTER
+            Graphics.quad(w->x, w->y-35, w->width, 30, {100}) // TOP INNER
+            Graphics.Font.text(w->title, w->x + 5, w->y-35, 0.5f, {255}, 0) // TITLE
+            Graphics.quad(w->x -5, w->y + w->height, w->width + 10, 5, {200}) // BOTTOM
+            Graphics.quad(w->x-5, w->y-5, 5, w->height + 10, {200}) // LEFT
+            Graphics.quad(w->x + w->width, w->y-5, 5, w->height + 10, {200}) // RIGHT
+            Graphics.buffer(w->x, w->y, w->width, w->height, w->__frontbuffer)
+        }
+    }
+
+    U64 createWindow(String title, I32 x, I32 y, I32 width, I32 height) {
+        MutexGuard g = MutexGuard(&lock)
+        if (windows.size() == windows.capacity()) return 0
+        if (width <= 0 || height <= 0) return 0
+
+        Window* w = (Window*)malloc(sizeof(Window))
+        new (w) Window(title, x, y, width, height)
+        w->id = ++__id
+        w->task = Scheduler.__current()
+        w->open()
+        windows.push(w)
+        return w->id
+    }
+
+    U0 destroyWindow(U64 id) {
+        MutexGuard g = MutexGuard(&lock)
+        for (U64 i = 0; i < windows.size(); i++) {
+            if (windows[i]->id == id && windows[i]->task == Scheduler.__current()) {
+                __remove(i)
+                return
+            }
+        }
+    }
+
+    U32* windowBuffer(U64 id) {
+        MutexGuard g = MutexGuard(&lock)
+        Window* w = __find(id)
+        return w ? w->buffer : nullptr
+    }
+
+    U32* swapWindow(U64 id) {
+        MutexGuard g = MutexGuard(&lock)
+        Window* w = __find(id)
+        if (!w) return nullptr
+        w->swap()
+        return w->buffer
+    }
+
+    U0 __taskCleanup(Task.It* task) {
+        MutexGuard g = MutexGuard(&lock)
+        for (U64 i = windows.size(); i > 0; i--) {   // backwards: removeAt shifts the rest
+            if (windows[i - 1]->task == task) __remove(i - 1)
+        }
+    }
+
+    U0 start() {
+        Scheduler.spawn("winserver", __main, nullptr)
+    }
+}

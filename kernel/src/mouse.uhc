@@ -38,7 +38,6 @@ namespace Mouse {
     U8 buttons() { return state }
     U8 isPresent() { return present }
 
-    // Next queued event, if any (single consumer).
     U8 poll(Event.It* out) {
         if (queueHead == queueTail) return 0
         *out = queue[queueHead]

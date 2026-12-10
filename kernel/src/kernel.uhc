@@ -1,21 +1,5 @@
 I32 main() {
-
-    while (1) {
-        Keyboard.__begin()
-
-        Shell.update()
-        
-        Graphics.clear()
-
-        Shell.render()
-        
-        Graphics.swap()
-        Keyboard.__end()
-
-        // ~60 fps; the rest of the time goes to programs (or the idle task).
-        Scheduler.sleep(16)
-    }
-
-
+    WindowServer.start()
+    while (1) Scheduler.sleep(1000)
     return 0
 }

@@ -236,6 +236,7 @@ namespace Scheduler {
     }
 
     I64 reap(Task.It* t) {
+        WindowServer.__taskCleanup(t)
         __unlink(t)
         I64 code = t->exitCode
         free(t->stack)
@@ -286,7 +287,7 @@ namespace Scheduler {
         tasks = boot
         current = boot
 
-        idle = spawn("idle", __idleMain, nullptr)
+        idle = spawn("scheduler", __idleMain, nullptr)
     }
 }
 

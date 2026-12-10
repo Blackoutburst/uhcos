@@ -146,17 +146,6 @@ namespace Shell {
         }
     }
 
-    // Mouse cursor, red while a button is held.
-    static U0 __renderCursor() {
-        if (!Mouse.isPresent()) return
-        I32 x = Mouse.x()
-        I32 y = Mouse.y()
-        U8 g = Mouse.buttons() ? 0 : 255
-        Graphics.quad(x, y, 2, 12, {255, g, g})
-        Graphics.quad(x, y, 8, 2, {255, g, g})
-        Graphics.quad(x, y, 6, 6, {255, g, g})
-    }
-
     U0 render() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
@@ -169,7 +158,6 @@ namespace Shell {
         if (!foreground) Graphics.Font.coloredText(prefix + " " + msg, 0, msgY, fontScale, fontSpacing)
 
         __renderOutput(y, fontHeight)
-        __renderCursor()
 
         if (foreground) return
 

@@ -6,12 +6,20 @@ namespace Graphics {
     static limine_framebuffer* fb
     static U32* backBuffer = nullptr 
     static Vector3 clearColor = { 0, 0, 0 }
+    // The screen's pixel format is 0xRRGGBB (nearly always): images in that
+    // format can be copied as is, no per-pixel conversion.
+    static U8 __nativeRgb = 0
 
     U0 __init(limine_framebuffer* framebuffer) {
         fb = framebuffer
         backBuffer = (U32*)malloc(fb->width * fb->height * sizeof(U32))
         memset(backBuffer, 0, fb->width * fb->height * sizeof(U32))
         
+        __nativeRgb = fb->bpp == 32
+            && fb->red_mask_size == 8 && fb->red_mask_shift == 16
+            && fb->green_mask_size == 8 && fb->green_mask_shift == 8
+            && fb->blue_mask_size == 8 && fb->blue_mask_shift == 0
+
         Font.__init()
     }
 
@@ -70,6 +78,30 @@ namespace Graphics {
         for (I32 yo = y0; yo < y1; yo++) {
             U32* row = __line(yo)
             for (I32 xo = x0; xo < x1; xo++) row[xo] = pcolor
+        }
+    }
+
+    U0 buffer(I32 x, I32 y, I32 w, I32 h, const U32* pixels) {
+        I32 x0 = x < 0 ? 0 : x
+        I32 y0 = y < 0 ? 0 : y
+        I32 x1 = x + w > (I32)fb->width  ? (I32)fb->width  : x + w
+        I32 y1 = y + h > (I32)fb->height ? (I32)fb->height : y + h
+        if (x0 >= x1 || y0 >= y1) return
+
+        U64 count = (U64)(x1 - x0)
+        const U32* src = pixels + (U64)(y0 - y) * w + (x0 - x)
+
+        for (I32 yo = y0; yo < y1; yo++) {
+            U32* dst = __line(yo) + x0
+            if (__nativeRgb) {
+                memcpy(dst, src, count * sizeof(U32))
+            } else {
+                for (U64 i = 0; i < count; i++) {
+                    U32 c = src[i]
+                    dst[i] = __pixel((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF)
+                }
+            }
+            src += w
         }
     }
 
@@ -183,7 +215,7 @@ namespace Graphics {
 
         F32 textWidth(String str, F32 scale, I32 spacing) {
             String nstr = str
-            for (I32 i = 0; nstr[i]; i++) {
+            for (U32 i = 0; nstr[i]; i++) {
                 if (nstr[i] == 'c' && i+11 < str.length && nstr[i+1] == '[' && nstr[i+11] == ';') {
                     for (I32 j = 0; j < 12; j++) {
                         nstr.removeAt(i)
@@ -200,7 +232,7 @@ namespace Graphics {
             String nstr = str
             I32 step = advance(scale, spacing)
             I32 strIndex = 0
-            for (I32 i = 0; str[i]; i++) {
+            for (U32 i = 0; str[i]; i++) {
                 if (nstr[i] == 'c' && i+11 < str.length && nstr[i+1] == '[' && nstr[i+11] == ';') {
                     i+=2
                     String tmp = ""
