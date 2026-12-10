@@ -40,6 +40,13 @@ int main(int argc, char** argv) {
   in UnholyC): it has C linkage so the startup code can find it.
 - Kernel functions: `print`, `malloc`, `free`, `sleep(ms)`, `yield()`, `uptime()`
   (see `include/unholy.h`), `exit(code)`.
+- Windows (API v3/v4): `createWindow`, `windowBuffer`, `swapWindow`, `destroyWindow`,
+  `pollEvent` (mouse in window coordinates, keys when focused, `EVENT_CLOSE`).
+  Key / mouse codes are in `include/unholy_keys.h`. Example: `programs/evtest`.
+- Terminal API (v5): `consoleOpen` / `consoleRead` (what the program and its
+  children print), `spawn` / `processStatus` / `kill` (own children only),
+  `isDir`, `drawText` / `textSize`. Example: `programs/term` (UnholyC).
+  A program's children are stopped when it ends.
 - Programs run as tasks, preempted every 10 ms: a busy loop does not freeze the
   OS. Start one in the background with `prog args &`; `ps` lists tasks, `kill <id>`
   or Ctrl+C (foreground) stops one.

@@ -10,6 +10,16 @@ namespace Graphics {
     // format can be copied as is, no per-pixel conversion.
     static U8 __nativeRgb = 0
 
+    // Drawing target: nullptr = the screen's back buffer, else a 0xRRGGBB
+    // buffer (drawTextTo). Whoever draws holds drawLock: the window server
+    // for a whole frame, a program for one drawText.
+    static U32* target = nullptr
+    static I32 targetW = 0
+    static I32 targetH = 0
+    static Mutex drawLock
+
+    Mutex* __drawLock() { return &drawLock }
+
     U0 __init(limine_framebuffer* framebuffer) {
         fb = framebuffer
         backBuffer = (U32*)malloc(fb->width * fb->height * sizeof(U32))
@@ -52,12 +62,34 @@ namespace Graphics {
     }
 
     U32 __pixel(U8 red, U8 green, U8 blue) {
+        if (target) return ((U32)red << 16) | ((U32)green << 8) | blue
         return __channel(red, fb->red_mask_size, fb->red_mask_shift)
             | __channel(green, fb->green_mask_size, fb->green_mask_shift)
             | __channel(blue, fb->blue_mask_size, fb->blue_mask_shift)
     }
 
+    // Screen pixel back to 8-bit channels (inverse of __pixel).
+    U0 __unpixel(U32 c, U8* r, U8* g, U8* b) {
+        if (__nativeRgb) {
+            *r = (c >> 16) & 0xFF
+            *g = (c >> 8) & 0xFF
+            *b = c & 0xFF
+            return
+        }
+        U32 rm = ((U32)1 << fb->red_mask_size) - 1
+        U32 gm = ((U32)1 << fb->green_mask_size) - 1
+        U32 bm = ((U32)1 << fb->blue_mask_size) - 1
+        *r = (U8)(((c >> fb->red_mask_shift) & rm) * 255 / rm)
+        *g = (U8)(((c >> fb->green_mask_shift) & gm) * 255 / gm)
+        *b = (U8)(((c >> fb->blue_mask_shift) & bm) * 255 / bm)
+    }
+
     U0 __putPixel(I32 x, I32 y, U32 color) {
+        if (target) {
+            if (x < 0 || y < 0 || x >= targetW || y >= targetH) return
+            target[(U64)y * targetW + x] = color
+            return
+        }
         if (x < 0 || y < 0 || x >= (I32)fb->width || y >= (I32)fb->height) return
 
         __line(y)[x] = color
@@ -105,6 +137,28 @@ namespace Graphics {
         }
     }
 
+    // Text (with c[RRRGGGBBB; color codes) into any 0xRRGGBB buffer, in
+    // `color` until the first code.
+    U0 drawTextTo(U32* buf, I32 width, I32 height, I32 x, I32 y, const I8* text, U32 color, F32 scale) {
+        MutexGuard g = MutexGuard(&drawLock)
+        target = buf
+        targetW = width
+        targetH = height
+        String start = String("c[")
+        U32 parts[3] = { (color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF }
+        for (I32 i = 0; i < 3; i++) {
+            start += (I8)('0' + parts[i] / 100)
+            start += (I8)('0' + parts[i] / 10 % 10)
+            start += (I8)('0' + parts[i] % 10)
+        }
+        start += ";"
+        // coloredText does not handle two codes in a row: no default color
+        // when the text starts with its own.
+        if (text[0] == 'c' && text[1] == '[') Font.coloredText(String(text), x, y, scale, 0)
+        else Font.coloredText(start + text, x, y, scale, 0)
+        target = nullptr
+    }
+
     U0 framebufferSize(U64* framebufferSize) {
         framebufferSize[0] = fb->width
         framebufferSize[1] = fb->height
@@ -130,6 +184,14 @@ namespace Graphics {
             *outHeight = height < 0 ? -height : height
         }
 
+        U8 __hasAlpha(const U8* data) {
+            U32 bpp = data[28] | (data[29] << 8)
+            U32 compression = __read32(data + 30)
+            U32 headerSize = __read32(data + 14)
+            if (bpp != 32 || compression != 3 || headerSize < 56) return 0
+            return __read32(data + 66) == 0xFF000000   // alpha mask = 4th byte
+        }
+
         U0 draw(const U8* data, I32 x, I32 y) {
             U32 w = 0
             U32 h = 0
@@ -140,6 +202,8 @@ namespace Graphics {
             U8 topDown = (I32)__read32(data + 22) < 0
             U32 bytesPerPixel = (data[28] | (data[29] << 8)) / 8
             U32 rowSize = (w * bytesPerPixel + 3) & ~3u
+
+            U8 alpha = __hasAlpha(data)
 
             for (I32 yo = 0; yo < (I32)h; yo++) {
                 I32 sy = y + yo
@@ -152,7 +216,21 @@ namespace Graphics {
                     I32 sx = x + xo
                     if (sx < 0 || sx >= (I32)fb->width) continue
                     const U8* p = row + xo * bytesPerPixel
-                    dst[sx] = __pixel(p[2], p[1], p[0])
+                    U8 a = alpha ? p[3] : 255
+                    if (a == 0) continue                 // fully transparent
+                    if (a == 255) {
+                        dst[sx] = __pixel(p[2], p[1], p[0])
+                        continue
+                    }
+                    // Blend: src * a + dst * (1 - a)
+                    U8 dr = 0
+                    U8 dg = 0
+                    U8 db = 0
+                    __unpixel(dst[sx], &dr, &dg, &db)
+                    U32 r = (p[2] * a + dr * (255 - a)) / 255
+                    U32 g = (p[1] * a + dg * (255 - a)) / 255
+                    U32 b = (p[0] * a + db * (255 - a)) / 255
+                    dst[sx] = __pixel((U8)r, (U8)g, (U8)b)
                 }
             }
         }

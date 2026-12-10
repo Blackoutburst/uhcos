@@ -1,0 +1,68 @@
+// Console: where a program's print() goes when it was started by a terminal
+// program (instead of the kernel shell). A byte ring: print() appends a line,
+// the terminal reads what arrived with consoleRead.
+//
+// Children inherit their parent's console (Task.console), so a program run
+// from a terminal prints into that terminal. Reference counted: it lives as
+// long as one task still uses it.
+
+#define CONSOLE_SIZE 16384
+
+class Console {
+    I8 data[CONSOLE_SIZE]
+    U32 head = 0            // next byte to read
+    U32 tail = 0            // next byte to write
+    U32 refs = 1
+
+    // A full console drops what does not fit: a terminal that stopped
+    // reading cannot block its programs.
+    U0 __put(I8 c) {
+        U32 next = (tail + 1) % CONSOLE_SIZE
+        if (next == head) return
+        data[tail] = c
+        tail = next
+    }
+
+    U0 write(const I8* str) {
+        IrqGuard g
+        for (U64 i = 0; str[i]; i++) __put(str[i])
+        __put('\n')
+    }
+
+    U64 read(I8* out, U64 max) {
+        IrqGuard g
+        U64 n = 0
+        while (n < max && head != tail) {
+            out[n++] = data[head]
+            head = (head + 1) % CONSOLE_SIZE
+        }
+        return n
+    }
+}
+
+namespace Consoles {
+    Console* create() {
+        Console* c = (Console*)malloc(sizeof(Console))
+        new (c) Console()
+        return c
+    }
+
+    U0 acquire(Console* c) {
+        if (!c) return
+        IrqGuard g
+        c->refs++
+    }
+
+    static U8 __drop(Console* c) {
+        IrqGuard g
+        c->refs--
+        return c->refs == 0
+    }
+
+    U0 release(Console* c) {
+        if (!c) return
+        if (!__drop(c)) return
+        c->~Console()
+        free(c)
+    }
+}

@@ -1,6 +1,4 @@
-#define MOUSE_LEFT    0x01
-#define MOUSE_RIGHT   0x02
-#define MOUSE_MIDDLE  0x04
+#include <unholy_keys.h>   // MOUSE_LEFT / RIGHT / MIDDLE
 
 #define MOUSE_QUEUE_SIZE 128
 

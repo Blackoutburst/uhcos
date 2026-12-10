@@ -4,6 +4,12 @@
 
 #define WINDOW_MAX 64
 
+#define WINDOW_BORDER  5
+#define WINDOW_TITLE_H 40
+#define WINDOW_CLOSE   20
+
+#define WINDOW_EVENTS  64
+
 class Window {
     U64 id = 0
     Task.It* task = nullptr
@@ -12,7 +18,7 @@ class Window {
     I32 y = 0
     I32 width = 800
     I32 height = 600
-    U8 decoration = 0
+    U8 decoration = 1
     U8 fullscreen = 0
     U32* buffer = nullptr
     U32 status = WINDOW_STATUS_CREATED
@@ -52,6 +58,31 @@ class Window {
         return status == WINDOW_STATUS_OPEN
     }
 
+    WindowEvent events[WINDOW_EVENTS]
+    U32 eventHead = 0
+    U32 eventTail = 0
+
+    U0 push(WindowEvent e) {
+        if (e.type == EVENT_MOUSE_MOVE && eventHead != eventTail) {
+            U32 last = (eventTail + WINDOW_EVENTS - 1) % WINDOW_EVENTS
+            if (events[last].type == EVENT_MOUSE_MOVE) {
+                events[last] = e
+                return
+            }
+        }
+        U32 next = (eventTail + 1) % WINDOW_EVENTS
+        if (next == eventHead) return
+        events[eventTail] = e
+        eventTail = next
+    }
+
+    U8 pop(WindowEvent* out) {
+        if (eventHead == eventTail) return 0
+        *out = events[eventHead]
+        eventHead = (eventHead + 1) % WINDOW_EVENTS
+        return 1
+    }
+
     U0 swap() {
         U32* tmp = __frontbuffer
         __frontbuffer = buffer
@@ -66,29 +97,11 @@ namespace WindowServer {
     static U64 __id = 0
     static StaticList<Window*, WINDOW_MAX> windows
 
-    static I64 __main(unused U0* arg) {
-
-        while (1) {
-            Keyboard.__begin()
-
-            Shell.update()
-
-            Graphics.clear()
-
-            Shell.render()
-
-            drawWindow()
-
-            drawMouseCursor()
-
-            Graphics.swap()
-
-            Keyboard.__end()
-
-            //60 fps
-            Scheduler.sleep(16)
-        }
-    }
+    static Window* focused = nullptr
+    static Window* captured = nullptr
+    static Window* dragged = nullptr
+    static I32 dragX = 0
+    static I32 dragY = 0
 
     U0 drawMouseCursor() {
         if (!Mouse.isPresent()) return
@@ -110,23 +123,221 @@ namespace WindowServer {
 
     static U0 __remove(U64 index) {
         Window* w = windows[index]
+        if (focused == w) focused = nullptr
+        if (captured == w) captured = nullptr
+        if (dragged == w) dragged = nullptr
         windows.removeAt(index)
         w->~Window()
         free(w)
     }
 
-    U0 drawWindow() {
+    static U8 __hit(Window* w, I32 mx, I32 my) {
+        I32 side = w->decoration ? WINDOW_BORDER : 0
+        I32 top = w->decoration ? WINDOW_TITLE_H : 0
+        return mx >= w->x - side && mx < w->x + w->width + side
+            && my >= w->y - top && my < w->y + w->height + side
+    }
+
+    static Window* __windowAt(I32 mx, I32 my) {
+        for (U64 i = windows.size(); i > 0; i--) {
+            Window* w = windows[i - 1]
+            if (w->isOpen() && __hit(w, mx, my)) return w
+        }
+        return nullptr
+    }
+
+    static U0 __raise(Window* w) {
+        for (U64 i = 0; i < windows.size(); i++) {
+            if (windows[i] == w) {
+                windows.removeAt(i)
+                windows.push(w)
+                return
+            }
+        }
+    }
+
+    static U8 __inContent(Window* w, I32 mx, I32 my) {
+        return mx >= w->x && mx < w->x + w->width && my >= w->y && my < w->y + w->height
+    }
+
+    static I32 __closeX(Window* w) { return w->x + w->width - WINDOW_CLOSE - 5 }
+    static I32 __closeY(Window* w) { return w->y - WINDOW_TITLE_H + (WINDOW_TITLE_H - WINDOW_CLOSE) / 2 }
+
+    static U8 __inClose(Window* w, I32 mx, I32 my) {
+        I32 cx = __closeX(w)
+        I32 cy = __closeY(w)
+        return mx >= cx && mx < cx + WINDOW_CLOSE && my >= cy && my < cy + WINDOW_CLOSE
+    }
+
+    static WindowEvent __event(U32 type) {
+        WindowEvent e
+        memset(&e, 0, sizeof(WindowEvent))
+        e.type = type
+        return e
+    }
+
+    static WindowEvent __mouseEvent(U32 type, Window* w, Mouse.Event.It* m) {
+        WindowEvent e = __event(type)
+        e.x = m->x - w->x
+        e.y = m->y - w->y
+        e.buttons = m->buttons
+        return e
+    }
+
+    static U0 __setFocus(Window* w) {
+        if (w == focused) return
+        if (focused) focused->push(__event(EVENT_FOCUS_OUT))
+        focused = w
+        if (w) w->push(__event(EVENT_FOCUS_IN))
+    }
+
+    static U0 __deliver(Window* w, Mouse.Event.It* m) {
+        if (m->dx || m->dy) w->push(__mouseEvent(EVENT_MOUSE_MOVE, w, m))
+        if (m->pressed) {
+            WindowEvent e = __mouseEvent(EVENT_MOUSE_DOWN, w, m)
+            e.button = m->pressed
+            w->push(e)
+        }
+        if (m->released) {
+            WindowEvent e = __mouseEvent(EVENT_MOUSE_UP, w, m)
+            e.button = m->released
+            w->push(e)
+        }
+        if (m->wheel) {
+            WindowEvent e = __mouseEvent(EVENT_WHEEL, w, m)
+            e.wheel = m->wheel
+            w->push(e)
+        }
+    }
+
+    static U8 __mouse(Mouse.Event.It* m) {
+        if (dragged) {
+            dragged->x = m->x - dragX
+            dragged->y = m->y - dragY
+            if (dragged->y < WINDOW_TITLE_H) dragged->y = WINDOW_TITLE_H   // keep the title bar reachable
+            if (!(m->buttons & MOUSE_LEFT)) dragged = nullptr
+            return 0
+        }
+
+        Window* under = __windowAt(m->x, m->y)
+
+        if (m->pressed && !captured) {
+            __setFocus(under)
+            if (under) {
+                __raise(under)
+                if (!__inContent(under, m->x, m->y)) {
+                    if (m->pressed & MOUSE_LEFT) {
+                        if (__inClose(under, m->x, m->y)) {
+                            under->push(__event(EVENT_CLOSE))
+                        } else if (m->y < under->y) {
+                            dragged = under
+                            dragX = m->x - under->x
+                            dragY = m->y - under->y
+                        }
+                    }
+                    return 0
+                }
+                captured = under
+            }
+        }
+
+        Window* target = captured
+        if (!target && under && __inContent(under, m->x, m->y)) target = under
+        if (target) __deliver(target, m)
+        if (m->buttons == 0) captured = nullptr
+        return !target && !under
+    }
+
+    static U8 __keyToFocused(Keyboard.Event.It* k) {
+        if (!focused) return 0
+        WindowEvent e = __event(k->pressed ? EVENT_KEY_DOWN : EVENT_KEY_UP)
+        e.key = k->code
+        e.symbol = k->pressed ? k->symbol : 0
+        e.modifiers = k->modifiers
+        e.repeat = k->repeat
+        focused->push(e)
+        return 1
+    }
+
+    static U0 __drawFrame(Window* w) {
+        F32 fscale = w == focused ? 1.0f : 0.5f
+        I32 b = WINDOW_BORDER
+        I32 t = WINDOW_TITLE_H
+        Graphics.quad(w->x - b, w->y - t, w->width + 2 * b, t, {(I32)(200 * fscale)})            // TOP OUTER
+        Graphics.quad(w->x, w->y - t + b, w->width, t - 2 * b, {(I32)(100 * fscale)})            // TOP INNER
+        Graphics.Font.text(w->title, w->x + 5, w->y - t + b, 0.5f, {(I32)(255 * fscale)}, 0)    // TITLE
+        Graphics.quad(__closeX(w), __closeY(w), WINDOW_CLOSE, WINDOW_CLOSE, {(I32)(200 * fscale), 0, 0})   // CLOSE
+        Graphics.quad(w->x - b, w->y + w->height, w->width + 2 * b, b, {(I32)(200 * fscale)})    // BOTTOM
+        Graphics.quad(w->x - b, w->y - b, b, w->height + 2 * b, {(I32)(200 * fscale)})           // LEFT
+        Graphics.quad(w->x + w->width, w->y - b, b, w->height + 2 * b, {(I32)(200 * fscale)})    // RIGHT
+    }
+
+    static U0 __drawWindows() {
         for (U64 i = 0; i < windows.size(); i++) {
             Window* w = windows[i]
-            if (!w->isDirty) continue
-            Graphics.quad(w->x-5, w->y-40, w->width + 10, 40, {200}) // TOP OUTER
-            Graphics.quad(w->x, w->y-35, w->width, 30, {100}) // TOP INNER
-            Graphics.Font.text(w->title, w->x + 5, w->y-35, 0.5f, {255}, 0) // TITLE
-            Graphics.quad(w->x -5, w->y + w->height, w->width + 10, 5, {200}) // BOTTOM
-            Graphics.quad(w->x-5, w->y-5, 5, w->height + 10, {200}) // LEFT
-            Graphics.quad(w->x + w->width, w->y-5, 5, w->height + 10, {200}) // RIGHT
+            if (!w->isOpen()) continue
+            if (w->decoration) __drawFrame(w)
             Graphics.buffer(w->x, w->y, w->width, w->height, w->__frontbuffer)
         }
+    }
+
+    static Mouse.Event.It shellMouse[32]
+    static U32 shellMouseCount = 0
+
+    static U0 __routeMouse() {
+        MutexGuard g = MutexGuard(&lock)
+        Mouse.Event.It m
+        while (Mouse.poll(&m)) {
+            if (__mouse(&m) && shellMouseCount < 32) shellMouse[shellMouseCount++] = m
+        }
+    }
+
+    static U8 __routeKey(Keyboard.Event.It* k) {
+        MutexGuard g = MutexGuard(&lock)
+        return __keyToFocused(k)
+    }
+
+    static U8 consoleMode = 0
+
+    static U8 __shortcut(Keyboard.Event.It* k) {
+        U8 ctrlShift = (k->modifiers & MOD_CTRL) && (k->modifiers & MOD_SHIFT)
+        U8 ctrlAlt = (k->modifiers & MOD_CTRL) && (k->modifiers & MOD_ALT)
+        if (k->pressed && !k->repeat && ctrlAlt && k->code == KEY_F1) {
+            consoleMode = !consoleMode
+            return 1
+        }
+        if (k->pressed && !k->repeat && ctrlShift && k->code == KEY_T) {
+            I32 r = ELF.spawnDetached("/bin/term.elf")
+            if (r) print(String("c[255000000;term: c[255165000;cannot start /bin/term.elf (") + r + ")")
+            return 1
+        }
+        return 0
+    }
+
+    static U0 __input() {
+        Keyboard.Event.It k
+        if (consoleMode) {
+            Mouse.Event.It m
+            while (Mouse.poll(&m)) { }
+            while (Keyboard.poll(&k)) {
+                if (!__shortcut(&k)) Shell.key(k)
+            }
+            return
+        }
+
+        shellMouseCount = 0
+        __routeMouse()
+        for (U32 i = 0; i < shellMouseCount; i++) Desktop.mouse(shellMouse[i])
+
+        while (Keyboard.poll(&k)) {
+            if (__shortcut(&k)) continue
+            if (!__routeKey(&k)) Desktop.key(k)
+        }
+    }
+
+    static U0 __compose() {
+        MutexGuard g = MutexGuard(&lock)
+        __drawWindows()
     }
 
     U64 createWindow(String title, I32 x, I32 y, I32 width, I32 height) {
@@ -140,6 +351,7 @@ namespace WindowServer {
         w->task = Scheduler.__current()
         w->open()
         windows.push(w)
+        __setFocus(w)
         return w->id
     }
 
@@ -167,10 +379,47 @@ namespace WindowServer {
         return w->buffer
     }
 
+    U8 pollEvent(U64 id, WindowEvent* out) {
+        MutexGuard g = MutexGuard(&lock)
+        Window* w = __find(id)
+        return w ? w->pop(out) : 0
+    }
+
     U0 __taskCleanup(Task.It* task) {
         MutexGuard g = MutexGuard(&lock)
-        for (U64 i = windows.size(); i > 0; i--) {   // backwards: removeAt shifts the rest
+        for (U64 i = windows.size(); i > 0; i--) {
             if (windows[i - 1]->task == task) __remove(i - 1)
+        }
+    }
+
+    static U0 __render() {
+        MutexGuard g = MutexGuard(Graphics.__drawLock())
+        if (consoleMode) {
+            Graphics.clear()
+            Shell.render()
+        } else {
+            Desktop.render()
+            __compose()
+            drawMouseCursor()
+        }
+        Graphics.swap()
+    }
+
+    static I64 __main(unused U0* arg) {
+
+        while (1) {
+            Keyboard.__begin()
+
+            __input()
+            Shell.update()
+            ELF.__reapOrphans()
+
+            __render()
+
+            Keyboard.__end()
+
+            //60 fps
+            Scheduler.sleep(16)
         }
     }
 

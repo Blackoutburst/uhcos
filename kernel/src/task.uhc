@@ -50,6 +50,9 @@ namespace Task {
         U64 killRip = 0
         U64 killCr2 = 0
 
+        Task* parent = nullptr      // program that started it (reaps it); nullptr = the kernel
+        Console* console = nullptr  // where print() goes; nullptr = the kernel shell
+
         Task* next = nullptr
     }
 }

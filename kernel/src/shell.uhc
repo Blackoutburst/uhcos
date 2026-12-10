@@ -76,60 +76,61 @@ namespace Shell {
         }
     }
 
+    // Every frame, whatever has the focus: reap finished programs.
     U0 update() {
         __pollJobs()
+    }
 
-        Keyboard.Event.It e
-        while (Keyboard.poll(&e)) {
-            if (!e.pressed) continue
-            lastKeyTime = Clock.ms()
+    // Key event in console mode (Ctrl+Alt+F1).
+    U0 key(Keyboard.Event.It e) {
+        if (!e.pressed) return
+        lastKeyTime = Clock.ms()
 
-            // While a foreground program runs, the prompt is its: only Ctrl+C.
-            if (foreground) {
-                if (e.code == KEY_C && (e.modifiers & MOD_CTRL)) Scheduler.kill(foreground)
-                continue
+        // While a foreground program runs, the prompt is its: only Ctrl+C.
+        if (foreground) {
+            if (e.code == KEY_C && (e.modifiers & MOD_CTRL)) Scheduler.kill(foreground)
+            return
+        }
+
+        if (e.code == KEY_LEFT && cursorPosition > 0)
+            cursorPosition--
+
+        if (e.code == KEY_RIGHT && cursorPosition < (I32)msg.length)
+            cursorPosition++
+
+        if (e.code == KEY_ENTER) {
+            if (msg.length) {
+                __commands(msg)
+                __output(prefix + " " + msg)
+                String line = msg
+                msg = ""
+                cursorPosition = 0
+                commandsPosition = -1
+                Shell.exec(line)
             }
+        }
 
-            if (e.code == KEY_LEFT && cursorPosition > 0)
-                cursorPosition--
+        if (e.code == KEY_UP && commandsPosition + 1 < (I32)commands.size()) {
+            if (commandsPosition == -1) draft = msg
+            commandsPosition++
+            msg = commands[commands.size() - 1 - commandsPosition]
+            cursorPosition = msg.length
+        }
 
-            if (e.code == KEY_RIGHT && cursorPosition < (I32)msg.length)
-                cursorPosition++
+        if (e.code == KEY_DOWN && commandsPosition >= 0) {
+            commandsPosition--
+            msg = commandsPosition == -1 ? draft : commands[commands.size() - 1 - commandsPosition]
+            cursorPosition = msg.length
+        }
 
-            if (e.code == KEY_ENTER) {
-                if (msg.length) {
-                    __commands(msg)
-                    __output(prefix + " " + msg)
-                    String line = msg
-                    msg = ""
-                    cursorPosition = 0
-                    commandsPosition = -1
-                    Shell.exec(line)
-                }
-            }
+        if (e.symbol >= 32 && e.symbol <= 126) {
+            msg.insert(cursorPosition, e.symbol)
+            cursorPosition++
+        }
 
-            if (e.code == KEY_UP && commandsPosition + 1 < (I32)commands.size()) {
-                if (commandsPosition == -1) draft = msg
-                commandsPosition++
-                msg = commands[commands.size() - 1 - commandsPosition]
-                cursorPosition = msg.length
-            }
-
-            if (e.code == KEY_DOWN && commandsPosition >= 0) {
-                commandsPosition--
-                msg = commandsPosition == -1 ? draft : commands[commands.size() - 1 - commandsPosition]
-                cursorPosition = msg.length
-            }
-
-            if (e.symbol >= 32 && e.symbol <= 126) {
-                msg.insert(cursorPosition, e.symbol)
-                cursorPosition++
-            }
-
-            if (e.code == KEY_BACKSPACE && cursorPosition > 0) {
-                cursorPosition--
-                msg.removeAt(cursorPosition)
-            }
+        if (e.code == KEY_BACKSPACE && cursorPosition > 0) {
+            cursorPosition--
+            msg.removeAt(cursorPosition)
         }
     }
 
@@ -264,7 +265,7 @@ namespace Shell {
         for (I32 i = 0; i < argc; i++) argv[i] = (const I8*)args.argv[i].handle
 
         Task.It* t = nullptr
-        I32 r = ELF.spawn((const I8*)path.handle, argc, argv, &t)
+        I32 r = ELF.spawn((const I8*)path.handle, argc, argv, &t, nullptr)
         free(argv)
 
         if (r) {

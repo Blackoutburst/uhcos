@@ -78,8 +78,88 @@ namespace ELF {
 
     static U0 __apiPrint(const char* str) {
         __apiEnter()
-        print((const I8*)str)
+        Console* c = Scheduler.__current()->console
+        if (c) c->write((const I8*)str)
+        else print((const I8*)str)
         __apiLeave()
+    }
+
+    // ---- v5: consoles, processes, text --------------------------------
+
+    // Give the caller its own console: what it and its future children
+    // print lands there, read it with consoleRead.
+    static U0 __apiConsoleOpen() {
+        __apiEnter()
+        Task.It* me = Scheduler.__current()
+        Console* old = me->console
+        me->console = Consoles.create()
+        Consoles.release(old)
+        __apiLeave()
+    }
+
+    static unsigned long __apiConsoleRead(char* buf, unsigned long max) {
+        __apiEnter()
+        Console* c = Scheduler.__current()->console
+        U64 n = c ? c->read((I8*)buf, max) : 0
+        __apiLeave()
+        return n
+    }
+
+    static long __apiSpawn(const char* path, int argc, char** argv) {
+        __apiEnter()
+        Task.It* t = nullptr
+        I32 r = spawn((const I8*)path, argc, (const I8**)argv, &t, Scheduler.__current())
+        __apiLeave()
+        return r ? r : (long)t->id
+    }
+
+    // 0 = still running, 1 = ended (reaped: the id is gone), -1 = not a child.
+    static int __apiProcessStatus(long id, long* exitCode, char* why, unsigned long whyMax) {
+        __apiEnter()
+        Task.It* t = __child(id)
+        int r = -1
+        if (t && !Scheduler.isDead(t)) r = 0
+        if (t && Scheduler.isDead(t)) {
+            String reason
+            I64 code = reap(t, &reason)
+            if (exitCode) *exitCode = code
+            if (why && whyMax) {
+                U64 n = 0
+                while (n + 1 < whyMax && n < reason.length) {
+                    why[n] = reason[n]
+                    n++
+                }
+                why[n] = 0
+            }
+            r = 1
+        }
+        __apiLeave()
+        return r
+    }
+
+    static U0 __apiKill(long id) {
+        __apiEnter()
+        Task.It* t = __child(id)
+        if (t) Scheduler.kill(t)
+        __apiLeave()
+    }
+
+    static int __apiIsDir(const char* path) {
+        __apiEnter()
+        int r = FAT.isDir((const I8*)path)
+        __apiLeave()
+        return r
+    }
+
+    static U0 __apiDrawText(unsigned int* buf, int width, int height, int x, int y, const char* text, unsigned int color, float scale) {
+        __apiEnter()
+        Graphics.drawTextTo(buf, width, height, x, y, (const I8*)text, color, scale)
+        __apiLeave()
+    }
+
+    static U0 __apiTextSize(float scale, int* charWidth, int* charHeight) {
+        if (charWidth) *charWidth = Graphics.Font.advance(scale, 0)
+        if (charHeight) *charHeight = (int)Graphics.Font.textHeight("", scale)
     }
 
     static U0* __apiMalloc(unsigned long size) {
@@ -139,6 +219,13 @@ namespace ELF {
         U32* b = WindowServer.swapWindow(id)
         __apiLeave()
         return b
+    }
+
+    static int __apiPollEvent(unsigned long id, WindowEvent* out) {
+        __apiEnter()
+        U8 r = WindowServer.pollEvent(id, out)
+        __apiLeave()
+        return r
     }
 
     // ---- loading ------------------------------------------------------
@@ -268,7 +355,9 @@ namespace ELF {
 
     // Load `path` and start it as a new task (running in parallel with the
     // caller). The caller must ELF.reap it once Scheduler.isDead(task).
-    I32 spawn(const I8* path, I32 argc, const I8** argv, Task.It** out) {
+    // parent: the program starting it (its child: it inherits its console
+    // and must reap it), or nullptr for the kernel.
+    I32 spawn(const I8* path, I32 argc, const I8** argv, Task.It** out, Task.It* parent) {
         Program.It* p = nullptr
         I32 r = __load(path, &p)
         if (r) return r
@@ -296,6 +385,15 @@ namespace ELF {
         p->api.destroyWindow = __apiDestroyWindow
         p->api.windowBuffer = __apiWindowBuffer
         p->api.swapWindow = __apiSwapWindow
+        p->api.pollEvent = __apiPollEvent
+        p->api.consoleOpen = __apiConsoleOpen
+        p->api.consoleRead = __apiConsoleRead
+        p->api.spawn = __apiSpawn
+        p->api.processStatus = __apiProcessStatus
+        p->api.kill = __apiKill
+        p->api.isDir = __apiIsDir
+        p->api.drawText = __apiDrawText
+        p->api.textSize = __apiTextSize
 
         // Name the task after the file.
         U32 s = 0
@@ -306,8 +404,81 @@ namespace ELF {
         IrqGuard g
         Task.It* t = Scheduler.spawn(path + s, __programMain, p)
         t->program = p
+        t->parent = parent
+        t->console = parent ? parent->console : nullptr
+        Consoles.acquire(t->console)
         *out = t
         return 0
+    }
+
+    // ---- tasks nobody waits for ---------------------------------------
+    // Started by the kernel itself (Ctrl+Shift+T), or whose parent died:
+    // the window server reaps them every frame (ELF.__reapOrphans).
+
+    static StaticList<Task.It*, 64> orphans
+
+    static U0 __addOrphan(Task.It* t) {
+        IrqGuard g
+        if (orphans.size() < orphans.capacity()) orphans.push(t)
+    }
+
+    static Task.It* __takeDeadOrphan() {
+        IrqGuard g
+        for (U64 i = 0; i < orphans.size(); i++) {
+            Task.It* t = orphans[i]
+            if (t->state == TASK_DEAD) {
+                orphans.removeAt(i)
+                return t
+            }
+        }
+        return nullptr
+    }
+
+    U0 __reapOrphans() {
+        String why
+        Task.It* t
+        while ((t = __takeDeadOrphan()) != nullptr) reap(t, &why)
+    }
+
+    // Start a program nobody waits for (the kernel reaps it).
+    I32 spawnDetached(const I8* path) {
+        Task.It* t = nullptr
+        const I8* argv[1] = { path }
+        I32 r = spawn(path, 1, argv, &t, nullptr)
+        if (r == 0) __addOrphan(t)
+        return r
+    }
+
+    // A dying program's children are killed (like closing a terminal) and
+    // handed to the kernel to reap.
+    static Task.It* __takeChild(Task.It* parent) {
+        IrqGuard g
+        for (U32 i = 0; ; i++) {
+            Task.It* t = Scheduler.at(i)
+            if (!t) return nullptr
+            if (t->parent == parent) {
+                t->parent = nullptr
+                return t
+            }
+        }
+    }
+
+    static U0 __orphanChildren(Task.It* parent) {
+        Task.It* c
+        while ((c = __takeChild(parent)) != nullptr) {
+            Scheduler.kill(c)
+            __addOrphan(c)
+        }
+    }
+
+    // The calling program's child with this id, nullptr if none.
+    Task.It* __child(I64 id) {
+        Task.It* me = Scheduler.__current()
+        for (U32 i = 0; ; i++) {
+            Task.It* t = Scheduler.at(i)
+            if (!t) return nullptr
+            if ((I64)t->id == id && t->parent == me) return t
+        }
     }
 
     static String __hex(U64 v) {
@@ -338,7 +509,10 @@ namespace ELF {
         }
 
         U32 id = t->id
+        Console* console = t->console
+        __orphanChildren(t)
         I64 code = Scheduler.reap(t)
+        Consoles.release(console)
 
         for (I32 i = 0; i < p->argc; i++) free(p->argv[i])
         free(p->argv)

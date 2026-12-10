@@ -14,7 +14,34 @@
 extern "C" {
 #endif
 
-#define UNHOLY_API_VERSION 3
+#define UNHOLY_API_VERSION 5
+
+#include "unholy_keys.h"   // KEY_*, MOD_*, MOUSE_*
+
+// Window events (pollEvent). Mouse positions are relative to the window's
+// content: (0, 0) is its top-left pixel, also when the mouse is outside it
+// (a button held since a click in the window keeps sending it events).
+#define EVENT_KEY_DOWN    1   // key, symbol, modifiers, repeat
+#define EVENT_KEY_UP      2   // key, modifiers
+#define EVENT_MOUSE_MOVE  3   // x, y, buttons
+#define EVENT_MOUSE_DOWN  4   // x, y, buttons, button (the one pressed)
+#define EVENT_MOUSE_UP    5   // x, y, buttons, button (the one released)
+#define EVENT_WHEEL       6   // x, y, wheel (+ = down)
+#define EVENT_FOCUS_IN    7   // the window now gets the keyboard
+#define EVENT_FOCUS_OUT   8
+#define EVENT_CLOSE       9   // close box clicked: the program decides
+
+typedef struct WindowEvent {
+    unsigned int type;        // EVENT_*
+    int x, y;                 // mouse, window content coordinates
+    unsigned int buttons;     // MOUSE_* held now
+    unsigned int button;      // MOUSE_* that went down / up
+    int wheel;
+    unsigned int key;         // KEY_*
+    unsigned int symbol;      // character typed ('a', 'A', '1'...), 0 if none
+    unsigned int modifiers;   // MOD_*
+    unsigned int repeat;      // 1 = held key repeating
+} WindowEvent;
 
 typedef struct KernelApi {
     unsigned int version;   // UNHOLY_API_VERSION the kernel was built with
@@ -36,7 +63,27 @@ typedef struct KernelApi {
     void          (*destroyWindow)(unsigned long id);
     unsigned int* (*windowBuffer)(unsigned long id);  // draw the next frame here
     unsigned int* (*swapWindow)(unsigned long id);    // show it; returns the next buffer
+
+    // v4: input
+    int (*pollEvent)(unsigned long id, WindowEvent* out);   // 1 = got one, 0 = none left
+
+    // v5: consoles, processes, text (what a terminal needs)
+    void (*consoleOpen)(void);                  // own console: what this program and the
+                                                // programs it starts print lands in it
+    unsigned long (*consoleRead)(char* buf, unsigned long max);  // bytes printed since last read
+    long (*spawn)(const char* path, int argc, char** argv);      // child id, < 0 = error
+    int  (*processStatus)(long id, long* exitCode, char* why, unsigned long whyMax);
+                                                // 0 running, 1 ended (reaped), -1 not a child
+    void (*kill)(long id);                      // own children only
+    int  (*isDir)(const char* path);
+    void (*drawText)(unsigned int* buf, int width, int height, int x, int y,
+                     const char* text, unsigned int color, float scale);
+                                                // text may hold c[RRRGGGBBB; color codes
+    void (*textSize)(float scale, int* charWidth, int* charHeight);  // monospace
 } KernelApi;
+
+// spawn errors
+#define UNHOLY_ERR_NOT_FOUND  -12
 
 // Signature of a program's entry point (_start, provided by crt0).
 typedef int (*UnholyEntry)(const KernelApi* api, int argc, char** argv);
@@ -68,6 +115,20 @@ static inline unsigned long createWindow(const char* title, int x, int y, int wi
 static inline void destroyWindow(unsigned long id)         { __kapi->destroyWindow(id); }
 static inline unsigned int* windowBuffer(unsigned long id) { return __kapi->windowBuffer(id); }
 static inline unsigned int* swapWindow(unsigned long id)   { return __kapi->swapWindow(id); }
+static inline int pollEvent(unsigned long id, WindowEvent* out) { return __kapi->pollEvent(id, out); }
+static inline void consoleOpen(void)                            { __kapi->consoleOpen(); }
+static inline unsigned long consoleRead(char* buf, unsigned long max) { return __kapi->consoleRead(buf, max); }
+static inline long spawn(const char* path, int argc, char** argv) { return __kapi->spawn(path, argc, argv); }
+static inline int processStatus(long id, long* exitCode, char* why, unsigned long whyMax) {
+    return __kapi->processStatus(id, exitCode, why, whyMax);
+}
+static inline void kill(long id)                                { __kapi->kill(id); }
+static inline int isDir(const char* path)                       { return __kapi->isDir(path); }
+static inline void drawText(unsigned int* buf, int width, int height, int x, int y,
+                            const char* text, unsigned int color, float scale) {
+    __kapi->drawText(buf, width, height, x, y, text, color, scale);
+}
+static inline void textSize(float scale, int* charWidth, int* charHeight) { __kapi->textSize(scale, charWidth, charHeight); }
 #endif
 
 #ifdef __cplusplus

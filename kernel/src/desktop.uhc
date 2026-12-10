@@ -1,0 +1,20 @@
+extern "C" const U8 logo_bmp[]
+
+namespace Desktop {
+    static Vector3 color = { 19, 20, 22 }
+
+    U0 render() {
+        U64 fbs[2] = { 0 }
+        Graphics.framebufferSize(fbs)
+        Graphics.quad(0, 0, (I32)fbs[0], (I32)fbs[1], color)
+        U32 lw, lh
+        Graphics.BmpImage.size(logo_bmp, &lw, &lh)
+        Graphics.BmpImage.draw(logo_bmp, fbs[0]/2 - lw/2, fbs[1]/2 - lh/2)
+    }
+
+    U0 mouse(unused Mouse.Event.It e) {
+    }
+
+    U0 key(unused Keyboard.Event.It e) {
+    }
+}
