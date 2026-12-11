@@ -15,10 +15,7 @@
 // SSE/x87 state is saved per task with fxsave/fxrstor. Everything that runs
 // on the interrupt path is general-regs-only so it cannot clobber it before.
 
-#define TASK_READY     0
-#define TASK_RUNNING   1
-#define TASK_SLEEPING  2
-#define TASK_DEAD      3   // finished, waiting for Scheduler.reap
+#include <unholy_task.h>   // TASK_READY / RUNNING / SLEEPING / DEAD
 
 #define TASK_KILL_NONE   0xFFFF   // not killed (0 is a CPU exception: divide error)
 #define TASK_KILL_SIGNAL 256   // killed by another task (Ctrl+C); 0..31 = CPU exception

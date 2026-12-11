@@ -1,0 +1,279 @@
+#define TERM_W      720
+#define TERM_H      400
+#define TERM_SCALE  0.5f
+#define TERM_LINES  200
+#define TERM_MARGIN 4
+
+#define C_R      "c[255255255;"
+#define C_RED    "c[255000000;"
+#define C_ORANGE "c[255165000;"
+#define C_GRAY   "c[128128128;"
+
+static U64 win = 0
+static U32* px = nullptr
+static I32 charW = 8
+static I32 charH = 16
+
+static List<String> lines
+static String pending = ""
+
+static String input = ""
+static I32 cursor = 0
+static List<String> history
+static I32 historyPos = -1
+static String draft = ""
+
+static String cwd = "/"
+static String previousCwd = "/"
+
+static I64 foreground = 0
+static List<I64> background
+static U8 focused = 1
+
+static U0 say(String line) {
+    lines.push(line)
+    if (lines.size() > TERM_LINES) lines.removeAt(0)
+}
+
+static U0 drainConsole() {
+    I8 buf[512]
+    U64 n = 0
+    while ((n = consoleRead(buf, sizeof(buf))) > 0) {
+        for (U64 i = 0; i < n; i++) {
+            if (buf[i] == '\n') {
+                say(pending)
+                pending = ""
+            } else {
+                pending += (I8)buf[i]
+            }
+        }
+    }
+}
+
+static String prompt() {
+    return String(C_RED "UHC" C_GRAY "@" C_ORANGE) + cwd + C_R " %"
+}
+
+static I32 promptChars() {
+    return (I32)cwd.length + 7
+}
+
+static String absolute(String path) {
+    String full = path
+    if (path.length == 0 || path[0] != '/') full = cwd + "/" + path
+    List<String> parts = full.split("/")
+    List<String> out
+    for (U64 i = 0; i < parts.size(); i++) {
+        String p = parts[i]
+        if (p.length == 0 || p == ".") continue
+        if (p == "..") {
+            if (out.size()) out.removeAt(out.size() - 1)
+            continue
+        }
+        out.push(p)
+    }
+    String r = ""
+    for (U64 i = 0; i < out.size(); i++) r += String("/") + out[i]
+    if (r.length == 0) return String("/")
+    return r
+}
+
+static U0 cd(List<String>& args) {
+    String target = "/"
+    if (args.size() > 1) {
+        if (args[1] == "-") target = previousCwd
+        else target = absolute(args[1])
+    }
+    if (!isDir((const I8*)target.handle)) {
+        say(String(C_RED "cd: " C_ORANGE "no such directory: " C_R) + target)
+        return
+    }
+    previousCwd = cwd
+    cwd = target
+}
+
+static U0 launch(List<String>& args, U8 inBackground) {
+    String name = args[0]
+    List<String> candidates
+    if (name.contains("/")) {
+        candidates.push(absolute(name))
+        candidates.push(absolute(name) + ".elf")
+    } else {
+        candidates.push(absolute(name + ".elf"))
+        candidates.push(String("/bin/") + name + ".elf")
+    }
+
+    I32 argc = (I32)args.size()
+    I8** argv = (I8**)malloc(sizeof(I8*) * argc)
+    for (I32 i = 0; i < argc; i++) argv[i] = (I8*)args[i].handle
+
+    I64 id = UNHOLY_ERR_NOT_FOUND
+    for (U64 i = 0; i < candidates.size() && id == UNHOLY_ERR_NOT_FOUND; i++) {
+        id = spawn((const I8*)candidates[i].handle, argc, argv)
+    }
+    free(argv)
+
+    if (id == UNHOLY_ERR_NOT_FOUND) {
+        say(String(C_RED "command not found: " C_ORANGE) + name)
+    } else if (id < 0) {
+        say(String(C_RED "cannot run " C_ORANGE) + name + " (error " + id + ")")
+    } else if (inBackground) {
+        background.push(id)
+        say(String(C_GRAY "[") + id + " " + name + "] started")
+    } else {
+        foreground = id
+    }
+}
+
+static U0 report(String tag, long code, const I8* why) {
+    if (why[0]) say(String(C_ORANGE) + tag + why)
+    if (code != 0) say(String(C_ORANGE) + tag + "exit code " + (I64)code)
+    else if (tag.length) say(String(C_GRAY) + tag + "done")
+}
+
+static U0 pollJobs() {
+    I8 why[128]
+    long code = 0
+    if (foreground && processStatus((long)foreground, &code, why, sizeof(why)) != 0) {
+        drainConsole()
+        report("", code, why)
+        foreground = 0
+    }
+    for (U64 i = 0; i < background.size(); ) {
+        I64 id = background[i]
+        if (processStatus((long)id, &code, why, sizeof(why)) == 0) {
+            i++
+            continue
+        }
+        background.removeAt(i)
+        drainConsole()
+        report(String("[") + id + "] ", code, why)
+    }
+}
+
+static U0 exec(String line) {
+    List<String> words = line.split(" ")
+    List<String> args
+    for (U64 i = 0; i < words.size(); i++) {
+        if (words[i].length) args.push(words[i])
+    }
+    U8 inBackground = 0
+    if (args.size() && args[args.size() - 1] == "&") {
+        inBackground = 1
+        args.removeAt(args.size() - 1)
+    }
+    if (args.size() == 0) return
+
+    if (args[0] == "cd") cd(args)
+    else if (args[0] == "clear") lines.clear()
+    else launch(args, inBackground)
+}
+
+static U0 key(WindowEvent* e) {
+    if (e->type != EVENT_KEY_DOWN) return
+    U8 ctrl = (e->modifiers & MOD_CTRL) != 0
+
+    if (foreground) {
+        if (ctrl && e->key == KEY_C) kill((long)foreground)
+        return
+    }
+
+    if (e->key == KEY_ENTER) {
+        String line = input
+        drainConsole()
+        say(prompt() + " " + line)
+        input = ""
+        cursor = 0
+        historyPos = -1
+        if (line.length) {
+            history.push(line)
+            exec(line)
+        }
+        return
+    }
+
+    if (e->key == KEY_BACKSPACE && cursor > 0) {
+        cursor--
+        input.removeAt(cursor)
+        return
+    }
+    if (e->key == KEY_LEFT && cursor > 0) cursor--
+    if (e->key == KEY_RIGHT && cursor < (I32)input.length) cursor++
+
+    if (e->key == KEY_UP && historyPos + 1 < (I32)history.size()) {
+        if (historyPos == -1) draft = input
+        historyPos++
+        input = history[history.size() - 1 - historyPos]
+        cursor = input.length
+    }
+    if (e->key == KEY_DOWN && historyPos >= 0) {
+        historyPos--
+        if (historyPos == -1) input = draft
+        else input = history[history.size() - 1 - historyPos]
+        cursor = input.length
+    }
+
+    if (!ctrl && e->symbol >= 32 && e->symbol <= 126) {
+        input.insert(cursor, (U8)e->symbol)
+        cursor++
+    }
+}
+
+static U0 fill(I32 x, I32 y, I32 w, I32 h, U32 color) {
+    for (I32 yy = y; yy < y + h; yy++) {
+        if (yy < 0 || yy >= TERM_H) continue
+        for (I32 xx = x; xx < x + w; xx++) {
+            if (xx >= 0 && xx < TERM_W) px[yy * TERM_W + xx] = color
+        }
+    }
+}
+
+static U0 render() {
+    fill(0, 0, TERM_W, TERM_H, 0x000000)
+
+    I32 promptY = TERM_H - charH - TERM_MARGIN
+    fill(0, promptY - TERM_MARGIN, TERM_W, 1, 0x606060)
+
+    if (!foreground) {
+        String text = prompt() + " " + input
+        drawText(px, TERM_W, TERM_H, TERM_MARGIN, promptY, (const I8*)text.handle, 0xFFFFFF, TERM_SCALE)
+        if (focused && (uptime() / 500) % 2 == 0) {
+            fill(TERM_MARGIN + (promptChars() + cursor) * charW, promptY, 2, charH, 0xFFFFFF)
+        }
+    }
+
+    I32 y = promptY - TERM_MARGIN
+    for (I64 i = (I64)lines.size() - 1; i >= 0 && y - charH >= 0; i--) {
+        y -= charH
+        drawText(px, TERM_W, TERM_H, TERM_MARGIN, y, (const I8*)lines[i].handle, 0xFFFFFF, TERM_SCALE)
+    }
+}
+
+I32 main(I32 argc, I8** argv) {
+    (U0)argc
+    (U0)argv
+    consoleOpen()
+    textSize(TERM_SCALE, &charW, &charH)
+    win = createWindow("Terminal", 100, 100, TERM_W, TERM_H)
+    if (!win) return 1
+
+    while (1) {
+        WindowEvent e
+        while (pollEvent(win, &e)) {
+            if (e.type == EVENT_CLOSE) {
+                destroyWindow(win)
+                return 0
+            }
+            if (e.type == EVENT_FOCUS_IN) focused = 1
+            if (e.type == EVENT_FOCUS_OUT) focused = 0
+            key(&e)
+        }
+        drainConsole()
+        pollJobs()
+
+        px = windowBuffer(win)
+        render()
+        swapWindow(win)
+        sleep(16)
+    }
+}

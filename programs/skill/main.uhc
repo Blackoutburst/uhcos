@@ -1,0 +1,18 @@
+#define C_RED    "c[255000000;"
+#define C_ORANGE "c[255165000;"
+#define C_YELLOW "c[200200000;"
+#define C_R      "c[255255255;"
+
+I32 main(I32 argc, I8** argv) {
+    if (argc < 2) {
+        print(C_RED "skill: " C_ORANGE "missing argument <id>")
+        return 0
+    }
+    U32 id = (U32)atoi(argv[1])
+    I32 r = skill(id)
+    if (r < 0) {
+        print(C_RED "skill: " C_ORANGE "no such program (see ps)")
+    }
+
+    return 0
+}

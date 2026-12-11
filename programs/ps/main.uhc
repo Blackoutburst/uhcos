@@ -1,0 +1,26 @@
+#define C_GRAY "c[128128128;"
+
+static const I8* stateName(U32 state) {
+    switch (state) {
+        case TASK_READY:    return "ready"
+        case TASK_RUNNING:  return "running"
+        case TASK_SLEEPING: return "sleeping"
+        case TASK_DEAD:     return "dead"
+    }
+    return "?"
+}
+
+I32 main(I32 argc, I8** argv) {
+    print(String(C_GRAY) + "ID   STATE     CPU(ms)  NAME")
+    TaskInfo t
+    for (U32 i = 0; schedulerAt(i, &t); i++) {
+        String id = String("") + t.id
+        String st = stateName(t.state)
+        String cpu = String("") + (U64)t.cpuMs
+        while (id.length < 5) id += " "
+        while (st.length < 10) st += " "
+        while (cpu.length < 9) cpu += " "
+        print(id + st + cpu + (const I8*)t.name + (t.isProgram ? "" : " (kernel)"))
+    }
+    return 0
+}

@@ -58,48 +58,29 @@ static I32 promptChars() {
     return (I32)cwd.length + 7
 }
 
-static String absolute(String path) {
-    String full = path
-    if (path.length == 0 || path[0] != '/') full = cwd + "/" + path
-    List<String> parts = full.split("/")
-    List<String> out
-    for (U64 i = 0; i < parts.size(); i++) {
-        String p = parts[i]
-        if (p.length == 0 || p == ".") continue
-        if (p == "..") {
-            if (out.size()) out.removeAt(out.size() - 1)
-            continue
-        }
-        out.push(p)
-    }
-    String r = ""
-    for (U64 i = 0; i < out.size(); i++) r += String("/") + out[i]
-    if (r.length == 0) return String("/")
-    return r
-}
-
+// The kernel holds the current directory (programs started from here inherit
+// it, relative paths follow it); `cwd` is a copy for the prompt.
 static U0 cd(List<String>& args) {
     String target = "/"
-    if (args.size() > 1) {
-        if (args[1] == "-") target = previousCwd
-        else target = absolute(args[1])
-    }
-    if (!isDir((const I8*)target.handle)) {
+    if (args.size() > 1) target = args[1] == "-" ? previousCwd : args[1]
+    if (setCwd((const I8*)target.handle) < 0) {
         say(String(C_RED "cd: " C_ORANGE "no such directory: " C_R) + target)
         return
     }
+    I8 buf[512]
+    getCwd(buf, sizeof(buf))
     previousCwd = cwd
-    cwd = target
+    cwd = buf
 }
 
 static U0 launch(List<String>& args, U8 inBackground) {
     String name = args[0]
     List<String> candidates
     if (name.contains("/")) {
-        candidates.push(absolute(name))
-        candidates.push(absolute(name) + ".elf")
+        candidates.push(name)
+        candidates.push(name + ".elf")
     } else {
-        candidates.push(absolute(name + ".elf"))
+        candidates.push(name + ".elf")
         candidates.push(String("/bin/") + name + ".elf")
     }
 
@@ -114,9 +95,9 @@ static U0 launch(List<String>& args, U8 inBackground) {
     free(argv)
 
     if (id == UNHOLY_ERR_NOT_FOUND) {
-        say(String(C_RED "term: " C_ORANGE "command not found: " C_R) + name)
+        say(String(C_RED "command not found: " C_ORANGE) + name)
     } else if (id < 0) {
-        say(String(C_RED "term: " C_ORANGE "cannot run ") + name + " (error " + id + ")")
+        say(String(C_RED "cannot run " C_ORANGE) + name + " (error " + id + ")")
     } else if (inBackground) {
         background.push(id)
         say(String(C_GRAY "[") + id + " " + name + "] started")

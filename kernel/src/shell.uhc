@@ -265,7 +265,7 @@ namespace Shell {
         for (I32 i = 0; i < argc; i++) argv[i] = (const I8*)args.argv[i].handle
 
         Task.It* t = nullptr
-        I32 r = ELF.spawn((const I8*)path.handle, argc, argv, &t, nullptr)
+        I32 r = ELF.spawn((const I8*)path.handle, argc, argv, &t, nullptr, currentPath)
         free(argv)
 
         if (r) {

@@ -30,6 +30,19 @@ String utoa(U64 num) {
     return String(buf + index)
 }
 
+extern "C" U0 c_utoa(I8* dest, U64 num) {
+    U8 buf[21]
+    I32 index = 20
+    buf[index] = 0
+
+    do {
+        buf[--index] = (U8)((num % 10) + '0')
+        num /= 10
+    } while (num > 0)
+
+    memcpy(dest, buf + index, 21 - index)
+}
+
 String ftoa(F64 value, U32 decimals = 2) {
     if (value != value) return String("nan")
     U8 negative = value < 0 ? 1 : 0

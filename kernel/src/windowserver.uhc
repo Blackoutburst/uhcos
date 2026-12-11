@@ -10,6 +10,8 @@
 
 #define WINDOW_EVENTS  64
 
+extern "C" const U8 cursor_bmp[]
+
 class Window {
     U64 id = 0
     Task.It* task = nullptr
@@ -103,13 +105,11 @@ namespace WindowServer {
     static I32 dragX = 0
     static I32 dragY = 0
 
-    U0 drawMouseCursor() {
+    U0 __drawMouseCursor() {
         if (!Mouse.isPresent()) return
         I32 x = Mouse.x()
         I32 y = Mouse.y()
-        U8 g = Mouse.buttons() ? 0 : 255
-        Graphics.quad(x, y, 14, 14, {255, g, g})
-        Graphics.quad(x + 2, y + 2, 10, 10, {0, 0, 0})
+        Graphics.BmpImage.draw(cursor_bmp, x, y)
     }
 
     static Window* __find(U64 id) {
@@ -400,7 +400,7 @@ namespace WindowServer {
         } else {
             Desktop.render()
             __compose()
-            drawMouseCursor()
+            __drawMouseCursor()
         }
         Graphics.swap()
     }

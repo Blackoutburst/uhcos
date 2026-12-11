@@ -50,6 +50,7 @@ namespace ELF {
             U64 entry = 0
             I32 argc = 0
             I8** argv = nullptr
+            String cwd = "/"        // current directory, always absolute
             KernelApi api
         }
     }
@@ -84,6 +85,37 @@ namespace ELF {
         __apiLeave()
     }
 
+    // "a/../b" relative to `cwd` -> absolute path without "." / "..".
+    static String __absolute(String cwd, String path) {
+        String full = path
+        if (path.length == 0 || path[0] != '/') full = cwd + "/" + path
+        List<String> parts = full.split("/")
+        List<String> out
+        for (U64 i = 0; i < parts.size(); i++) {
+            String p = parts[i]
+            if (p.length == 0 || p == ".") continue
+            if (p == "..") {
+                if (out.size()) out.removeAt(out.size() - 1)
+                continue
+            }
+            out.push(p)
+        }
+        String r = ""
+        for (U64 i = 0; i < out.size(); i++) r += String("/") + out[i]
+        if (r.length == 0) return String("/")
+        return r
+    }
+
+    static Program.It* __program() {
+        return (Program.It*)Scheduler.__current()->program
+    }
+
+    // A path given by the calling program. The String must be gone before
+    // __apiLeave, which may not return (pending kill): it would leak.
+    static String __apiPath(const char* path) {
+        return __absolute(__program()->cwd, String((const I8*)path))
+    }
+
     // ---- v5: consoles, processes, text --------------------------------
 
     // Give the caller its own console: what it and its future children
@@ -108,7 +140,11 @@ namespace ELF {
     static long __apiSpawn(const char* path, int argc, char** argv) {
         __apiEnter()
         Task.It* t = nullptr
-        I32 r = spawn((const I8*)path, argc, (const I8**)argv, &t, Scheduler.__current())
+        I32 r = 0
+        {
+            String full = __apiPath(path)
+            r = spawn((const I8*)full.handle, argc, (const I8**)argv, &t, Scheduler.__current(), __program()->cwd)
+        }
         __apiLeave()
         return r ? r : (long)t->id
     }
@@ -137,16 +173,49 @@ namespace ELF {
         return r
     }
 
-    static U0 __apiKill(long id) {
+    // Any program, not only the caller's children (v7). Whoever started it
+    // still reaps it.
+    static int __apiKill(long id) {
         __apiEnter()
-        Task.It* t = __child(id)
-        if (t) Scheduler.kill(t)
+        int r = UNHOLY_ERR_NOT_FOUND;   // the ; is needed before a {
+        {
+            IrqGuard g      // the task must not be reaped between find and kill
+            Task.It* t = __byId(id)
+            if (t && !t->program) {
+                r = UNHOLY_ERR_KERNEL_TASK
+            } else if (t && !Scheduler.isDead(t)) {
+                if (t == Scheduler.__current()) t->killPending = 1   // dies in __apiLeave
+                else Scheduler.kill(t)
+                r = 0
+            }
+        }
         __apiLeave()
+        return r
+    }
+
+    static int __apiSkill(long id) {
+        __apiEnter()
+        int r = UNHOLY_ERR_NOT_FOUND;
+        {
+            IrqGuard g
+            Task.It* t = __byId(id)
+            if (t && !Scheduler.isDead(t)) {
+                if (t == Scheduler.__current()) t->killPending = 1
+                else Scheduler.kill(t)
+                r = 0
+            }
+        }
+        __apiLeave()
+        return r
     }
 
     static int __apiIsDir(const char* path) {
         __apiEnter()
-        int r = FAT.isDir((const I8*)path)
+        int r = 0
+        {
+            String full = __apiPath(path)
+            r = FAT.isDir((const I8*)full.handle)
+        }
         __apiLeave()
         return r
     }
@@ -160,6 +229,132 @@ namespace ELF {
     static U0 __apiTextSize(float scale, int* charWidth, int* charHeight) {
         if (charWidth) *charWidth = Graphics.Font.advance(scale, 0)
         if (charHeight) *charHeight = (int)Graphics.Font.textHeight("", scale)
+    }
+
+    // ---- v6: directories ----------------------------------------------
+
+    // 1 = got one, 0 = past the last one, < 0 = error.
+    static int __apiReadDir(const char* path, unsigned int index, DirEntry* out) {
+        __apiEnter()
+        FAT.Entry.It f
+        int r = 0
+        {
+            String full = __apiPath(path)
+            r = FAT.readDir((const I8*)full.handle, index, &f)
+        }
+        if (r == 0) {
+            memset(out, 0, sizeof(DirEntry))
+            memcpy(out->name, f.name, sizeof(f.name))
+            out->isDir = (f.attr & FAT_ATTR_DIR) ? 1 : 0
+            out->size = f.size
+            r = 1
+        } else if (r == FAT_ERR_END) {
+            r = 0
+        }
+        __apiLeave()
+        return r
+    }
+
+    static int __apiSetCwd(const char* path) {
+        __apiEnter()
+        int r = 0
+        {
+            String full = __apiPath(path)
+            FAT.Entry.It f
+            r = FAT.stat((const I8*)full.handle, &f)
+            if (r == 0 && !(f.attr & FAT_ATTR_DIR)) r = FAT_ERR_NOT_DIR
+            if (r == 0) __program()->cwd = full
+        }
+        __apiLeave()
+        return r
+    }
+
+    static unsigned long __apiGetCwd(char* buf, unsigned long max) {
+        __apiEnter()
+        Program.It* p = __program()
+        U64 length = p->cwd.length
+        if (buf && max) {
+            U64 n = length < max ? length : max - 1
+            memcpy(buf, p->cwd.handle, n)
+            buf[n] = 0
+        }
+        __apiLeave()
+        return length
+    }
+
+    // ---- v7: tasks ----------------------------------------------------
+
+    // 1 = got one, 0 = past the last one. Copied with interrupts off: the
+    // task could be reaped (freed) as soon as they are back on.
+    static int __apiSchedulerAt(unsigned int index, TaskInfo* out) {
+        __apiEnter()
+        int r = 0
+        {
+            IrqGuard g
+            Task.It* t = Scheduler.at(index)
+            if (t) {
+                memset(out, 0, sizeof(TaskInfo))
+                out->id = t->id
+                out->state = t->state
+                out->isProgram = t->program ? 1 : 0
+                memcpy(out->name, t->name, sizeof(t->name))
+                out->cpuMs = t->cpuTicks
+                r = 1
+            }
+        }
+        __apiLeave()
+        return r
+    }
+
+    // ---- v9: files ----------------------------------------------------
+
+    static long __apiFileSize(const char* path) {
+        __apiEnter()
+        long r = 0
+        {
+            String full = __apiPath(path)
+            FAT.Entry.It f
+            r = FAT.stat((const I8*)full.handle, &f)
+            if (r == 0) r = (f.attr & FAT_ATTR_DIR) ? FAT_ERR_IS_DIR : (long)f.size
+        }
+        __apiLeave()
+        return r
+    }
+
+    static long __apiReadFile(const char* path, unsigned long offset, U0* buf, unsigned long max) {
+        if (offset > 0xFFFFFFFF) return 0       // past the largest FAT32 file
+        if (max > 0xFFFFFFFF) max = 0xFFFFFFFF
+        __apiEnter()
+        long r = 0
+        {
+            String full = __apiPath(path)
+            r = FAT.read((const I8*)full.handle, (U32)offset, (U8*)buf, (U32)max)
+        }
+        __apiLeave()
+        return r
+    }
+
+    static long __apiWriteFile(const char* path, const U0* buf, unsigned long size) {
+        if (size > 0xFFFFFFFF) return FAT_ERR_RANGE
+        __apiEnter()
+        long r = 0
+        {
+            String full = __apiPath(path)
+            r = FAT.writeFile((const I8*)full.handle, (const U8*)buf, (U32)size)
+        }
+        __apiLeave()
+        return r
+    }
+
+    static int __apiRemoveFile(const char* path) {
+        __apiEnter()
+        int r = 0
+        {
+            String full = __apiPath(path)
+            r = FAT.remove((const I8*)full.handle)
+        }
+        __apiLeave()
+        return r
     }
 
     static U0* __apiMalloc(unsigned long size) {
@@ -357,10 +552,13 @@ namespace ELF {
     // caller). The caller must ELF.reap it once Scheduler.isDead(task).
     // parent: the program starting it (its child: it inherits its console
     // and must reap it), or nullptr for the kernel.
-    I32 spawn(const I8* path, I32 argc, const I8** argv, Task.It** out, Task.It* parent) {
+    // path: absolute. cwd: the program's current directory.
+    I32 spawn(const I8* path, I32 argc, const I8** argv, Task.It** out, Task.It* parent, String cwd) {
         Program.It* p = nullptr
         I32 r = __load(path, &p)
         if (r) return r
+
+        p->cwd = __absolute("/", cwd)
 
         // argv: private NUL-terminated copies, argv[argc] = nullptr.
         p->argc = argc
@@ -394,6 +592,15 @@ namespace ELF {
         p->api.isDir = __apiIsDir
         p->api.drawText = __apiDrawText
         p->api.textSize = __apiTextSize
+        p->api.readDir = __apiReadDir
+        p->api.setCwd = __apiSetCwd
+        p->api.getCwd = __apiGetCwd
+        p->api.schedulerAt = __apiSchedulerAt
+        p->api.skill = __apiSkill
+        p->api.fileSize = __apiFileSize
+        p->api.readFile = __apiReadFile
+        p->api.writeFile = __apiWriteFile
+        p->api.removeFile = __apiRemoveFile
 
         // Name the task after the file.
         U32 s = 0
@@ -444,7 +651,7 @@ namespace ELF {
     I32 spawnDetached(const I8* path) {
         Task.It* t = nullptr
         const I8* argv[1] = { path }
-        I32 r = spawn(path, 1, argv, &t, nullptr)
+        I32 r = spawn(path, 1, argv, &t, nullptr, "/")
         if (r == 0) __addOrphan(t)
         return r
     }
@@ -468,6 +675,14 @@ namespace ELF {
         while ((c = __takeChild(parent)) != nullptr) {
             Scheduler.kill(c)
             __addOrphan(c)
+        }
+    }
+
+    // Any task with this id, nullptr if none. Call with interrupts off.
+    Task.It* __byId(I64 id) {
+        for (U32 i = 0; ; i++) {
+            Task.It* t = Scheduler.at(i)
+            if (!t || (I64)t->id == id) return t
         }
     }
 

@@ -44,9 +44,17 @@ int main(int argc, char** argv) {
   `pollEvent` (mouse in window coordinates, keys when focused, `EVENT_CLOSE`).
   Key / mouse codes are in `include/unholy_keys.h`. Example: `programs/evtest`.
 - Terminal API (v5): `consoleOpen` / `consoleRead` (what the program and its
-  children print), `spawn` / `processStatus` / `kill` (own children only),
+  children print), `spawn` / `processStatus` (own children only), `kill`,
   `isDir`, `drawText` / `textSize`. Example: `programs/term` (UnholyC).
   A program's children are stopped when it ends.
+- Directories (v6): `readDir` (entry by entry), `setCwd` / `getCwd`. A program
+  starts in the current directory of the one that started it, and every path
+  may be relative to it. Example: `programs/ls`.
+- Tasks (v7): `schedulerAt` copies the state of the index-th task into a
+  `TaskInfo`. `kill` stops any program, but not kernel tasks.
+  Examples: `programs/ps`, `programs/kill`.
+- Files (v9): `fileSize`, `readFile` (any part of a file), `writeFile` (replaces
+  the whole file), `removeFile`. Example: `ports/doom`.
 - Programs run as tasks, preempted every 10 ms: a busy loop does not freeze the
   OS. Start one in the background with `prog args &`; `ps` lists tasks, `kill <id>`
   or Ctrl+C (foreground) stops one.

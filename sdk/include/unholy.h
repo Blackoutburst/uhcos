@@ -14,9 +14,10 @@
 extern "C" {
 #endif
 
-#define UNHOLY_API_VERSION 5
+#define UNHOLY_API_VERSION 9
 
 #include "unholy_keys.h"   // KEY_*, MOD_*, MOUSE_*
+#include "unholy_task.h"   // TASK_*
 
 // Window events (pollEvent). Mouse positions are relative to the window's
 // content: (0, 0) is its top-left pixel, also when the mouse is outside it
@@ -42,6 +43,22 @@ typedef struct WindowEvent {
     unsigned int modifiers;   // MOD_*
     unsigned int repeat;      // 1 = held key repeating
 } WindowEvent;
+
+// Directory entry (readDir).
+typedef struct DirEntry {
+    char name[64];            // NUL-terminated (8.3 today, room for long names)
+    unsigned int isDir;       // 1 = directory
+    unsigned int size;        // bytes, 0 for directories
+} DirEntry;
+
+// Copy of a task's state (schedulerAt).
+typedef struct TaskInfo {
+    unsigned int id;
+    unsigned int state;       // TASK_*
+    unsigned int isProgram;   // 0 = kernel task
+    char name[32];            // NUL-terminated (cut to 15 characters today)
+    unsigned long cpuMs;      // CPU time used
+} TaskInfo;
 
 typedef struct KernelApi {
     unsigned int version;   // UNHOLY_API_VERSION the kernel was built with
@@ -74,16 +91,42 @@ typedef struct KernelApi {
     long (*spawn)(const char* path, int argc, char** argv);      // child id, < 0 = error
     int  (*processStatus)(long id, long* exitCode, char* why, unsigned long whyMax);
                                                 // 0 running, 1 ended (reaped), -1 not a child
-    void (*kill)(long id);                      // own children only
+    int  (*kill)(long id);                      // any program (before v7: own children only, no result)
+                                                // 0 = ok, < 0 = error
     int  (*isDir)(const char* path);
     void (*drawText)(unsigned int* buf, int width, int height, int x, int y,
                      const char* text, unsigned int color, float scale);
                                                 // text may hold c[RRRGGGBBB; color codes
     void (*textSize)(float scale, int* charWidth, int* charHeight);  // monospace
+
+    // v6: directories. Each program has a current directory, inherited from
+    // the one that started it: every path given to the API may be relative to it.
+    int (*readDir)(const char* path, unsigned int index, DirEntry* out);
+                                                // 1 = got entry number `index`, 0 = no more, < 0 = error
+    int (*setCwd)(const char* path);            // 0 = ok, < 0 = error
+    unsigned long (*getCwd)(char* buf, unsigned long max);
+                                                // absolute path; returns its full length (cut if >= max)
+
+    // v7: tasks
+    int (*schedulerAt)(unsigned int index, TaskInfo* out);
+                                                // 1 = got task number `index`, 0 = no more. Tasks may start
+                                                // or end between two calls, which shifts the numbers
+    int  (*skill)(long id);
+
+    // v9: files. Results < 0 are errors.
+    long (*fileSize)(const char* path);         // bytes
+    long (*readFile)(const char* path, unsigned long offset, void* buf, unsigned long max);
+                                                // bytes read, 0 = end of file
+    long (*writeFile)(const char* path, const void* buf, unsigned long size);
+                                                // replaces the whole file (created if needed)
+    int  (*removeFile)(const char* path);       // file or empty directory, 0 = ok
 } KernelApi;
 
-// spawn errors
+// Errors (spawn, readDir, setCwd, kill, files)
 #define UNHOLY_ERR_NOT_FOUND  -12
+#define UNHOLY_ERR_NOT_DIR    -13
+#define UNHOLY_ERR_IS_DIR     -14
+#define UNHOLY_ERR_KERNEL_TASK -40   // kill: not a program
 
 // Signature of a program's entry point (_start, provided by crt0).
 typedef int (*UnholyEntry)(const KernelApi* api, int argc, char** argv);
@@ -122,13 +165,26 @@ static inline long spawn(const char* path, int argc, char** argv) { return __kap
 static inline int processStatus(long id, long* exitCode, char* why, unsigned long whyMax) {
     return __kapi->processStatus(id, exitCode, why, whyMax);
 }
-static inline void kill(long id)                                { __kapi->kill(id); }
+static inline int kill(long id)                                 { return __kapi->kill(id); }
 static inline int isDir(const char* path)                       { return __kapi->isDir(path); }
 static inline void drawText(unsigned int* buf, int width, int height, int x, int y,
                             const char* text, unsigned int color, float scale) {
     __kapi->drawText(buf, width, height, x, y, text, color, scale);
 }
 static inline void textSize(float scale, int* charWidth, int* charHeight) { __kapi->textSize(scale, charWidth, charHeight); }
+static inline int readDir(const char* path, unsigned int index, DirEntry* out) { return __kapi->readDir(path, index, out); }
+static inline int setCwd(const char* path)                      { return __kapi->setCwd(path); }
+static inline unsigned long getCwd(char* buf, unsigned long max) { return __kapi->getCwd(buf, max); }
+static inline int schedulerAt(unsigned int index, TaskInfo* out) { return __kapi->schedulerAt(index, out); }
+static inline int skill(long id)                                 { return __kapi->skill(id); }
+static inline long fileSize(const char* path)                   { return __kapi->fileSize(path); }
+static inline long readFile(const char* path, unsigned long offset, void* buf, unsigned long max) {
+    return __kapi->readFile(path, offset, buf, max);
+}
+static inline long writeFile(const char* path, const void* buf, unsigned long size) {
+    return __kapi->writeFile(path, buf, size);
+}
+static inline int removeFile(const char* path)                  { return __kapi->removeFile(path); }
 #endif
 
 #ifdef __cplusplus

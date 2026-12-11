@@ -1,0 +1,34 @@
+#!/bin/sh
+# Download what is needed to build Doom and is not in this repo:
+#   src/       the game: doomgeneric (GPLv2), without its other platforms
+#   doom1.wad  the levels: Doom shareware v1.9 (id Software, free to copy)
+# Does nothing if they are already there. Remove them to download again.
+set -e
+cd "$(dirname "$0")"
+
+COMMIT=e257a09527062bfb986b6e5e0780839b6cbd5b71
+WAD_URL=https://github.com/Akbar30Bill/DOOM_wads/raw/master/doom1.wad
+WAD_SHA256=1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+if [ ! -d src ]; then
+    curl -fL -o "$TMP/doom.tar.gz" "https://github.com/ozkl/doomgeneric/archive/$COMMIT.tar.gz"
+    tar -xzf "$TMP/doom.tar.gz" -C "$TMP"
+    S=$TMP/doomgeneric-$COMMIT
+    # Other platforms, and sound through SDL / Allegro.
+    rm -f "$S"/doomgeneric/doomgeneric_*.c "$S"/doomgeneric/i_*sdl*.c "$S"/doomgeneric/i_*allegro*.c
+    cp "$S/LICENSE" "$S/doomgeneric/"
+    # ".savegame" is not a valid FAT 8.3 name: save next to the WAD.
+    sed -i.bak 's|"\.savegame/"|""|' "$S/doomgeneric/m_config.c"
+    rm "$S/doomgeneric/m_config.c.bak"
+    mv "$S/doomgeneric" src
+fi
+
+if [ ! -f doom1.wad ]; then
+    curl -fL -o "$TMP/doom1.wad" "$WAD_URL"
+    SUM=$( (sha256sum "$TMP/doom1.wad" 2>/dev/null || shasum -a 256 "$TMP/doom1.wad") | cut -d' ' -f1)
+    [ "$SUM" = "$WAD_SHA256" ] || { echo "get-doom: wrong checksum for doom1.wad: $SUM" >&2; exit 1; }
+    mv "$TMP/doom1.wad" doom1.wad
+fi

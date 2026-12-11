@@ -100,7 +100,7 @@ trap 'rm -rf "$TMP"' EXIT
 # program's .uhc files with the std (uhc/std) and the program-side hooks
 # (uhc/runtime.uhc) in one tree, translate it to C++, and build the .cc it
 # produces. #line directives are pointed back at the original files.
-if [ -n "$UHCS" ]; then
+if [ -n "$UHCS" ] || command -v unholyc >/dev/null 2>&1; then
     command -v unholyc >/dev/null 2>&1 || die "unholyc not found in PATH (needed for .uhc files)"
     mkdir -p "$TMP/uhc/std" "$TMP/uhc/sdk" "$TMP/gen"
     cp "$SDK"/uhc/std/*.uhc "$TMP/uhc/std/"

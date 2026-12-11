@@ -178,6 +178,18 @@ programs: sdk | $(DATA_IMG)
 		$(SDK_DIST)/bin/unholy-cc -o $$d$$n.elf $$(ls $$d*.c $$d*.cc $$d*.cpp $$d*.uhc 2>/dev/null); \
 		mcopy -o -i $(DATA_IMG) $$d$$n.elf ::/bin/$$n.elf; \
 	done
+
+# Doom (doomgeneric + the shareware WAD, both downloaded by get-doom). Type
+# `doom` in the shell. The WAD and the savegames are in /doom on the data disk.
+.PHONY: doom
+doom: sdk | $(DATA_IMG)
+	ports/doom/get-doom
+	$(SDK_DIST)/bin/unholy-cc -o ports/doom/doom.elf -w -Iports/doom/libc -Iports/doom/src \
+		ports/doom/*.c ports/doom/libc/*.c ports/doom/src/*.c
+	@mdir -i $(DATA_IMG) ::/bin >/dev/null 2>&1 || mmd -i $(DATA_IMG) ::/bin
+	@mdir -i $(DATA_IMG) ::/doom >/dev/null 2>&1 || mmd -i $(DATA_IMG) ::/doom
+	mcopy -o -i $(DATA_IMG) ports/doom/doom.elf ::/bin/doom.elf
+	mcopy -o -i $(DATA_IMG) ports/doom/doom1.wad ::/doom/doom1.wad
 endif
 
 .INTERMEDIATE: edk2-ovmf-bins.tar.gz

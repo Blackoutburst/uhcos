@@ -12,3 +12,5 @@
 /ovmf-vars-*.fd
 *.elf
 /dist
+/ports/doom/src
+/ports/doom/doom1.wad

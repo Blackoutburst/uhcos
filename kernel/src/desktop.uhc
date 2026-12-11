@@ -1,4 +1,5 @@
 extern "C" const U8 logo_bmp[]
+extern "C" const U8 exe_bmp[]
 
 namespace Desktop {
     static Vector3 color = { 19, 20, 22 }
