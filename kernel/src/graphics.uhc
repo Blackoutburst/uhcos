@@ -164,6 +164,48 @@ namespace Graphics {
         framebufferSize[1] = fb->height
     }
 
+    // Pixels stored as B, G, R(, A) bytes to the screen, blended if `alpha`.
+    // `top` is the top row, `rowStep` the bytes from a row to the one below
+    // (negative for bottom-up images). Nearest neighbour when scaled.
+    U0 __drawBgr(const U8* top, I64 rowStep, U32 bytesPerPixel, U8 alpha, I32 w, I32 h, I32 x, I32 y, F32 scale) {
+        I32 dw = (I32)(w * scale)
+        I32 dh = (I32)(h * scale)
+        if (dw <= 0 || dh <= 0) return
+
+        I32 x0 = x < 0 ? 0 : x
+        I32 y0 = y < 0 ? 0 : y
+        I32 x1 = x + dw > (I32)fb->width  ? (I32)fb->width  : x + dw
+        I32 y1 = y + dh > (I32)fb->height ? (I32)fb->height : y + dh
+
+        // Source pixels per screen pixel, 16.16 fixed point.
+        U64 stepX = ((U64)w << 16) / dw
+        U64 stepY = ((U64)h << 16) / dh
+
+        for (I32 sy = y0; sy < y1; sy++) {
+            const U8* row = top + (I64)(((U64)(sy - y) * stepY) >> 16) * rowStep
+            U32* dst = __line(sy)
+
+            for (I32 sx = x0; sx < x1; sx++) {
+                const U8* p = row + (((U64)(sx - x) * stepX) >> 16) * bytesPerPixel
+                U8 a = alpha ? p[3] : 255
+                if (a == 0) continue                 // fully transparent
+                if (a == 255) {
+                    dst[sx] = __pixel(p[2], p[1], p[0])
+                    continue
+                }
+                // Blend: src * a + dst * (1 - a)
+                U8 dr = 0
+                U8 dg = 0
+                U8 db = 0
+                __unpixel(dst[sx], &dr, &dg, &db)
+                U32 r = (p[2] * a + dr * (255 - a)) / 255
+                U32 g = (p[1] * a + dg * (255 - a)) / 255
+                U32 b = (p[0] * a + db * (255 - a)) / 255
+                dst[sx] = __pixel((U8)r, (U8)g, (U8)b)
+            }
+        }
+    }
+
     namespace BmpImage {
         U32 __read32(const U8* p) {
             return (U32)p[0] | ((U32)p[1] << 8) | ((U32)p[2] << 16) | ((U32)p[3] << 24)
@@ -192,47 +234,22 @@ namespace Graphics {
             return __read32(data + 66) == 0xFF000000   // alpha mask = 4th byte
         }
 
-        U0 draw(const U8* data, I32 x, I32 y) {
+        U0 draw(const U8* data, I32 x, I32 y, F32 scale = 1.0f) {
             U32 w = 0
             U32 h = 0
             size(data, &w, &h)
             if (w == 0) return
 
-            U32 offset = __read32(data + 10)
             U8 topDown = (I32)__read32(data + 22) < 0
             U32 bytesPerPixel = (data[28] | (data[29] << 8)) / 8
-            U32 rowSize = (w * bytesPerPixel + 3) & ~3u
+            I64 rowSize = (w * bytesPerPixel + 3) & ~3u
 
-            U8 alpha = __hasAlpha(data)
-
-            for (I32 yo = 0; yo < (I32)h; yo++) {
-                I32 sy = y + yo
-                if (sy < 0 || sy >= (I32)fb->height) continue
-                I32 srcRow = topDown ? yo : (I32)h - 1 - yo
-                const U8* row = data + offset + (U64)srcRow * rowSize
-                U32* dst = Graphics.__line(sy)
-
-                for (I32 xo = 0; xo < (I32)w; xo++) {
-                    I32 sx = x + xo
-                    if (sx < 0 || sx >= (I32)fb->width) continue
-                    const U8* p = row + xo * bytesPerPixel
-                    U8 a = alpha ? p[3] : 255
-                    if (a == 0) continue                 // fully transparent
-                    if (a == 255) {
-                        dst[sx] = __pixel(p[2], p[1], p[0])
-                        continue
-                    }
-                    // Blend: src * a + dst * (1 - a)
-                    U8 dr = 0
-                    U8 dg = 0
-                    U8 db = 0
-                    __unpixel(dst[sx], &dr, &dg, &db)
-                    U32 r = (p[2] * a + dr * (255 - a)) / 255
-                    U32 g = (p[1] * a + dg * (255 - a)) / 255
-                    U32 b = (p[0] * a + db * (255 - a)) / 255
-                    dst[sx] = __pixel((U8)r, (U8)g, (U8)b)
-                }
+            const U8* top = data + __read32(data + 10)
+            if (!topDown) {
+                top += (I64)(h - 1) * rowSize
+                rowSize = -rowSize
             }
+            Graphics.__drawBgr(top, rowSize, bytesPerPixel, __hasAlpha(data), (I32)w, (I32)h, x, y, scale)
         }
     }
 

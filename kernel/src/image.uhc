@@ -1,0 +1,65 @@
+// Decoded images: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, PNM.
+// Decoding is slow: load once, then draw as often as needed.
+
+extern "C" U8* stbi_load_from_memory(const U8* data, I32 len, I32* w, I32* h, I32* channels, I32 wanted)
+
+// malloc panics when out of memory: don't try to read huge files.
+#define IMAGE_MAX_FILE (64 * 1024 * 1024)
+
+namespace Image {
+    self {
+        I32 width = 0
+        I32 height = 0
+        U32* pixels = nullptr       // 0xAARRGGBB, top row first
+    }
+
+    // nullptr if the data is not an image stb_image can decode.
+    Image.It* load(const U8* data, U32 len) {
+        if (len > IMAGE_MAX_FILE) return nullptr
+
+        I32 w = 0
+        I32 h = 0
+        I32 channels = 0
+        U8* rgba = stbi_load_from_memory(data, (I32)len, &w, &h, &channels, 4)
+        if (!rgba) return nullptr
+
+        // RGBA bytes to BGRA, which is 0xAARRGGBB.
+        U64 count = (U64)w * h
+        for (U64 i = 0; i < count; i++) {
+            U8* p = rgba + i * 4
+            U8 r = p[0]
+            p[0] = p[2]
+            p[2] = r
+        }
+
+        Image.It* img = (Image.It*)malloc(sizeof(Image.It))
+        img->width = w
+        img->height = h
+        img->pixels = (U32*)rgba
+        return img
+    }
+
+    // Same, from a file on the data disk. nullptr if it can't be read either.
+    Image.It* loadFile(const I8* path) {
+        FAT.Entry.It f
+        if (FAT.stat(path, &f) || (f.attr & FAT_ATTR_DIR)) return nullptr
+        if (f.size == 0 || f.size > IMAGE_MAX_FILE) return nullptr
+
+        U8* data = (U8*)malloc(f.size)
+        I64 n = FAT.read(path, 0, data, f.size)
+        Image.It* img = n > 0 ? load(data, (U32)n) : nullptr
+        ::free(data)
+        return img
+    }
+
+    U0 draw(const Image.It* img, I32 x, I32 y, F32 scale = 1.0f) {
+        if (!img) return
+        Graphics.__drawBgr((const U8*)img->pixels, (I64)img->width * 4, 4, 1, img->width, img->height, x, y, scale)
+    }
+
+    U0 free(Image.It* img) {
+        if (!img) return
+        ::free(img->pixels)
+        ::free(img)
+    }
+}

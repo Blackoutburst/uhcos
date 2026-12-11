@@ -386,6 +386,9 @@ bin-$(ARCH)/$(OUTPUT): GNUmakefile obj-$(ARCH)/CXX obj-$(ARCH)/CXXFLAGS obj-$(AR
 obj-$(ARCH)/src/memory.cpp.o: override CXXFLAGS += -fno-lto
 obj-$(ARCH)/freestanding-lgrt/src/freestanding-lgrt.c.o: override CFLAGS += -fno-lto
 
+# stb_image.h and the stdlib.h it wants, as system headers: no warnings.
+obj-$(ARCH)/src/stb/stb_image.cpp.o: override CXXFLAGS += -isystem src/stb
+
 # Compilation rules for *.c files.
 obj-$(ARCH)/%.c.o: %.c GNUmakefile obj-$(ARCH)/CC obj-$(ARCH)/CFLAGS obj-$(ARCH)/CPPFLAGS
 	mkdir -p "$(dir $@)"
