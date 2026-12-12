@@ -4,6 +4,8 @@ extern "C" const U8 exe_bmp[]
 namespace Desktop {
     static Vector3 color = { 19, 20, 22 }
 
+    U0 __init() {}
+
     U0 render() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)

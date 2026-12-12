@@ -1,4 +1,5 @@
 I32 main() {
+    Desktop.__init()
     WindowServer.start()
     while (1) Scheduler.sleep(1000)
     return 0

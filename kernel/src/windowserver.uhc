@@ -418,8 +418,7 @@ namespace WindowServer {
 
             Keyboard.__end()
 
-            //60 fps
-            Scheduler.sleep(16)
+            //Scheduler.sleep(16)
         }
     }
 

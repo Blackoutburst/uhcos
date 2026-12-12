@@ -42,8 +42,14 @@ namespace Image {
     // Same, from a file on the data disk. nullptr if it can't be read either.
     Image.It* loadFile(const I8* path) {
         FAT.Entry.It f
-        if (FAT.stat(path, &f) || (f.attr & FAT_ATTR_DIR)) return nullptr
-        if (f.size == 0 || f.size > IMAGE_MAX_FILE) return nullptr
+        if (FAT.stat(path, &f) || (f.attr & FAT_ATTR_DIR)) {
+            print("No file")
+            return nullptr
+        }
+        if (f.size == 0 || f.size > IMAGE_MAX_FILE) {
+            print("Invalid file")
+            return nullptr
+        }
 
         U8* data = (U8*)malloc(f.size)
         I64 n = FAT.read(path, 0, data, f.size)
