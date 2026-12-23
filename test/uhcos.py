@@ -27,7 +27,7 @@ UNHOLYC_COMMIT = "34e2fabd5b7a56c8ba0c98b160a232b273d5f597"
 # Program -> Debian/Ubuntu package.
 TOOLS = {
     "make": "make", "git": "git", "curl": "curl", "cc": "gcc", "c++": "g++",
-    "ld.lld": "lld", "xorriso": "xorriso", "mformat": "mtools", "mcopy": "mtools",
+    "ld.lld": "lld", "xorriso": "xorriso", "mformat": "mtools", "mcopy": "mtools", "mtype": "mtools",
     "qemu-system-x86_64": "qemu-system-x86",
 }
 
@@ -47,6 +47,9 @@ class KernelPanic(Failure):
 
 class Timeout(Failure):
     code = 4
+
+class ProgramCrash(Failure):
+    code = 5
 
 
 def log(text):
@@ -128,7 +131,20 @@ def build(timeout=900):
     _finish([_start("deps", make + ["kernel/.deps-obtained"], env)], deadline)
     _finish([_start("kernel", make + ["all"], env),
              _start("programs", make + ["programs", "DATA_IMG=" + DISK], env)], deadline)
+    add_program(DISK, "run", ["test/guest/run.c"], timeout=max(1, deadline - time.monotonic()))
     log("built in %.0f s" % (time.monotonic() - began))
+
+
+def add_program(disk, name, arguments, timeout=120):
+    """Build a program that is not in programs/ and put it in /bin of `disk`.
+    `arguments` are those of unholy-cc: sources, and flags like a `flags` file."""
+    env = dict(os.environ)
+    env.setdefault("CC", "gcc" if sys.platform == "linux" else "clang")
+    elf = os.path.join(OUT, name + ".elf")
+    script = 'elf=$1 disk=$2 name=$3; shift 3; "$@"; mcopy -o -i "$disk" "$elf" "::/bin/$name.elf"'
+    _finish([_start(name, ["sh", "-ec", script, "sh", elf, disk, name,
+                           os.path.join(ROOT, "dist", "unholy-sdk", "bin", "unholy-cc"), "-o", elf] + arguments, env)],
+            time.monotonic() + timeout)
 
 
 # ---- screen ----------------------------------------------------------------
@@ -187,9 +203,14 @@ KEYS.update({" ": ("spc",), "\n": ("ret",), "\t": ("tab",)})
 class Machine:
     """The OS running in QEMU. Use it in a `with`: that starts and stops it."""
 
-    def __init__(self, name="run", disk=DISK):
+    def __init__(self, name="run", disk=DISK, rdrand=True, date=None):
+        """rdrand: whether the CPU has random numbers. date: what the CMOS clock
+        says at the start ("2026-12-31T12:00:00"), None for the real UTC time."""
         self.name = name
         self.disk = disk
+        self.cpu = "qemu64,-apic" + (",+rdrand" if rdrand else ",-rdrand")
+        self.date = date or "utc"
+        self.programs = 0
         self.process = None
         self.connection = None
 
@@ -220,7 +241,8 @@ class Machine:
         # -apic: the kernel turns the local APIC off to get the PIC's
         # interrupts directly, but QEMU 6.2 without KVM then drops them all (no
         # timer, no keyboard). A CPU made without one gets them.
-        command = ["qemu-system-x86_64", "-M", "q35", "-accel", "tcg", "-cpu", "qemu64,+rdrand,-apic", "-m", "2G",
+        command = ["qemu-system-x86_64", "-M", "q35", "-accel", "tcg", "-cpu", self.cpu, "-m", "2G",
+                   "-rtc", "base=" + self.date,
                    "-cdrom", ISO, "-boot", "d",
                    "-device", "piix3-ide,id=ide",
                    "-drive", "id=data,file=%s,format=raw,if=none" % disk,
@@ -366,13 +388,33 @@ class Machine:
                 and screen.share((255, 0, 0), (x, y + h - 30, 60, 30)) > 0.005)
 
     def start(self, command):
-        """Type `command` in a terminal: the one in front, else a new one."""
+        """Type `command` in a terminal: the one in front, else a new one.
+        Returns the program, for finish(). It runs under test/guest/run.c."""
         self.check()
         if not self._prompt():
             self.keys("ctrl", "shift", "t")
             self.wait("terminal", self._prompt)
         log("%5.1f s  typing: %s" % (time.monotonic() - self.started, command))
-        self.type(command + "\n")
+        self.programs += 1
+        self.type("run %d %s\n" % (self.programs, command))
+        return self.programs
+
+    def finish(self, program, timeout=30):
+        """Wait for a program of start() to end and return its exit code. Raises
+        ProgramCrash if the kernel had to stop it, or could not start it."""
+        ended = []
+
+        def report():
+            # Not there, or half written: not yet.
+            found = subprocess.run(["mtype", "-i", os.path.join(self.dir, "data.img"), "::/run%d.txt" % program],
+                                   capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
+            ended[:] = found.stdout.split("\n")
+            return found.returncode == 0 and len(ended) == 3
+
+        self.wait("end of program %d" % program, report, timeout)
+        if ended[1] and not ended[1].startswith("reclaimed "):      # leaked memory is no crash
+            raise ProgramCrash("program %d: %s" % (program, ended[1]))
+        return int(ended[0])
 
 
 def _interrupted(number, frame):
@@ -382,10 +424,14 @@ def _interrupted(number, frame):
 def main(test):
     """Build (unless --no-build is given), run test(), exit with its result."""
     signal.signal(signal.SIGTERM, _interrupted)
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:       # nohup
+        signal.signal(signal.SIGHUP, _interrupted)
     began = time.monotonic()
     try:
         if "--no-build" not in sys.argv[1:]:
             build()
+        elif not (os.path.exists(ISO) and os.path.exists(DISK)):
+            raise BuildFailure("nothing is built yet: run this once without --no-build")
         test()
     except Failure as error:
         log("FAILED: %s: %s" % (type(error).__name__, error))
