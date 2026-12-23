@@ -422,6 +422,15 @@ namespace ELF {
         return pixels
     }
 
+    // ---- v13: date ----------------------------------------------------
+
+    static long __apiDate() {
+        __apiEnter()
+        long r = Clock.date()
+        __apiLeave()
+        return r
+    }
+
     static U0* __apiMalloc(unsigned long size) {
         __apiEnter()
         U0* p = Heap.mallocOwned(size, Scheduler.__current()->id)
@@ -673,6 +682,7 @@ namespace ELF {
         p->api.netClose = __apiNetClose
         p->api.imageDecode = __apiImageDecode
         p->api.textWidth = __apiTextWidth
+        p->api.date = __apiDate
 
         // Name the task after the file.
         U32 s = 0
