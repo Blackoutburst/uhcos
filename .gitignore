@@ -17,3 +17,5 @@
 /ports/bearssl/src
 /ports/bearssl/obj
 /ports/bearssl/obj.tmp
+/headless
+__pycache__

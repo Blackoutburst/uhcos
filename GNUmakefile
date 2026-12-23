@@ -205,6 +205,12 @@ doom: sdk | $(DATA_IMG)
 	@mdir -i $(DATA_IMG) ::/doom >/dev/null 2>&1 || mmd -i $(DATA_IMG) ::/doom
 	mcopy -o -i $(DATA_IMG) ports/doom/doom.elf ::/bin/doom.elf
 	mcopy -o -i $(DATA_IMG) ports/doom/doom1.wad ::/doom/doom1.wad
+
+# Build everything, boot it in QEMU with no screen and no KVM, and load a page
+# in the browser. Never touches $(DATA_IMG). See test/README.md.
+.PHONY: headless
+headless:
+	python3 test/browser.py
 endif
 
 .INTERMEDIATE: edk2-ovmf-bins.tar.gz
