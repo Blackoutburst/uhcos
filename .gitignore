@@ -19,3 +19,4 @@
 /ports/bearssl/obj.tmp
 /headless
 __pycache__
+token.txt

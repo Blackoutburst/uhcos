@@ -19,6 +19,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "headless")            # all this writes, but the usual build output
 ISO = os.path.join(ROOT, "template-x86_64.iso")
+KERNEL = os.path.join(ROOT, "kernel", "bin-x86_64", "kernel")
 DISK = os.path.join(OUT, "data.img")            # as built; each Machine runs on a copy
 
 UNHOLYC_REPO = "https://github.com/Blackoutburst/unholyc"
@@ -211,6 +212,8 @@ class Machine:
         self.cpu = "qemu64,-apic" + (",+rdrand" if rdrand else ",-rdrand")
         self.date = date or "utc"
         self.programs = 0
+        self.ticks = None           # address of the kernel's clock, see uptime()
+        self.reason = ""
         self.process = None
         self.connection = None
 
@@ -245,7 +248,10 @@ class Machine:
                    "-rtc", "base=" + self.date,
                    "-cdrom", ISO, "-boot", "d",
                    "-device", "piix3-ide,id=ide",
-                   "-drive", "id=data,file=%s,format=raw,if=none" % disk,
+                   # cache=unsafe: the kernel flushes after each write and gives up
+                   # after about a second (ATA.TIMEOUT), which a busy host's fsync
+                   # can take: the write then fails. This disk is thrown away.
+                   "-drive", "id=data,file=%s,format=raw,if=none,cache=unsafe" % disk,
                    "-device", "ide-hd,drive=data,bus=ide.0",
                    "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
                    "-vga", "none", "-device", "VGA,edid=on,xres=1280,yres=800",
@@ -341,6 +347,40 @@ class Machine:
 
     # -- wait
 
+    def uptime(self):
+        """Seconds by the kernel's own clock. On a busy host it is slower than
+        ours: QEMU then loses timer interrupts."""
+        if self.ticks is None:
+            names = subprocess.run(["nm", "-C", KERNEL], capture_output=True, text=True).stdout
+            found = re.search(r"^([0-9a-f]+) \w Scheduler::ticks$", names, re.M)
+            if not found:
+                raise Failure("no Scheduler::ticks in " + KERNEL)
+            self.ticks = found[1]
+        reply = self.qmp("human-monitor-command", **{"command-line": "x /1gd 0x" + self.ticks})
+        found = re.search(r":\s*(\d+)\s*$", reply)
+        if not found:
+            raise Failure("cannot read the kernel's clock: %r" % reply)
+        return int(found[1]) / 1000
+
+    def wait_guest(self, what, condition, timeout=30):
+        """wait(), with a timeout by the kernel's clock: for what a program does
+        after a time of its own. Ten times that by ours, in case it stops."""
+        end = self.uptime() + timeout
+
+        def ready():
+            late = self.uptime() > end      # first: the condition gets a last look
+            if condition():
+                return True
+            if late:
+                raise Timeout("no %s after %g s of the kernel's clock" % (what, timeout))
+            return False
+
+        self.wait(what, ready, timeout * 10)
+
+    def sleep_guest(self, seconds):
+        end = self.uptime() + seconds
+        self.wait("%g s of the kernel's clock" % seconds, lambda: self.uptime() >= end, seconds * 10)
+
     def wait(self, what, condition, timeout=30):
         """Until condition() is true. `what` is for the messages."""
         deadline = time.monotonic() + timeout
@@ -376,24 +416,55 @@ class Machine:
                 raise ValueError("no key for %r" % c)
             self.keys(*KEYS[c])
 
+    # -- mouse
+
+    def _mouse(self, *events):
+        self.qmp("input-send-event", events=list(events))
+        time.sleep(0.02)
+
+    def click(self, x, y):
+        """Click the left button at (x, y) of the screen."""
+        def move(dx, dy):       # one packet of the mouse holds little
+            while dx or dy:
+                step = [max(-100, min(100, d)) for d in (dx, dy)]
+                self._mouse(*({"type": "rel", "data": {"axis": a, "value": v}} for a, v in zip("xy", step)))
+                dx, dy = dx - step[0], dy - step[1]
+        move(-1300, -900)       # it only knows distances: from the corner
+        move(x, y)
+        for down in (True, False):
+            self._mouse({"type": "btn", "data": {"button": "left", "down": down}})
+
+    def wheel(self, steps):
+        """Turn the wheel where the mouse is, + = down."""
+        for _ in range(abs(steps)):
+            for down in (True, False):
+                self._mouse({"type": "btn", "data": {"button": "wheel-down" if steps > 0 else "wheel-up", "down": down}})
+
     # -- programs
 
-    def _prompt(self):
-        # The terminal is in front, focused, and waits for a command: the
-        # prompt is hidden while a program runs. "UHC" in it is red.
+    def _terminal(self):
+        """The terminal in front, with the focus: "" if there is none, "busy"
+        while a program runs in it (no prompt), "new" if nothing was typed in
+        it yet, else "ready"."""
         x, y, w, h = TERM
         screen = self.screen()
-        return (screen.share(FOCUSED, (x - 5, y, 5, h)) > 0.9
-                and screen.share((0, 0, 0), (x, y, w, h)) > 0.7
-                and screen.share((255, 0, 0), (x, y + h - 30, 60, 30)) > 0.005)
+        if (screen.share(FOCUSED, (x - 5, y, 5, h)) < 0.9
+                or screen.share((0, 0, 0), (x, y, w, h)) < 0.7):
+            return ""
+        if screen.share((255, 0, 0), (x, y + h - 30, 60, 30)) < 0.005:      # its red "UHC"
+            return "busy"
+        # Commands and what they print stay above the prompt.
+        return "new" if screen.share((0, 0, 0), (x, y + h - 70, 300, 40)) == 1 else "ready"
 
     def start(self, command):
         """Type `command` in a terminal: the one in front, else a new one.
         Returns the program, for finish(). It runs under test/guest/run.c."""
         self.check()
-        if not self._prompt():
+        if self._terminal() not in ("new", "ready"):
             self.keys("ctrl", "shift", "t")
-            self.wait("terminal", self._prompt)
+            # Not just any prompt: the old terminal's may come back meanwhile,
+            # and get the first keys before the new window takes the focus.
+            self.wait("terminal", lambda: self._terminal() == "new")
         log("%5.1f s  typing: %s" % (time.monotonic() - self.started, command))
         self.programs += 1
         self.type("run %d %s\n" % (self.programs, command))
@@ -401,7 +472,8 @@ class Machine:
 
     def finish(self, program, timeout=30):
         """Wait for a program of start() to end and return its exit code. Raises
-        ProgramCrash if the kernel had to stop it, or could not start it."""
+        ProgramCrash if the kernel had to stop it, or could not start it.
+        `reason` is then what the kernel said: "" if no memory leaked either."""
         ended = []
 
         def report():
@@ -412,6 +484,9 @@ class Machine:
             return found.returncode == 0 and len(ended) == 3
 
         self.wait("end of program %d" % program, report, timeout)
+        # The file comes a moment before the prompt.
+        self.wait("prompt", lambda: self._terminal() != "busy")
+        self.reason = ended[1]
         if ended[1] and not ended[1].startswith("reclaimed "):      # leaked memory is no crash
             raise ProgramCrash("program %d: %s" % (program, ended[1]))
         return int(ended[0])

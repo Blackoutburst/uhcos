@@ -1,0 +1,371 @@
+// The network side of the chat. It runs as a program of its own (the window
+// starts it, see main.uhc), because looking up a name, connecting and TLS all
+// wait: the window must not.
+//
+// The two share one Link, which is in the window's memory. The kernel stops this
+// program before it frees the window's, and no kernel call here is given a
+// pointer into the Link, so nothing can write to it once it is gone.
+
+#include <tls.h>
+#include <answer.h>
+
+#define CHAT_HOST   "blackoutburst.com"
+#define CHAT_PORT   443
+#define CHAT_PATH   "/personal-agent-preview/api/chat/"
+#define TOKEN_FILE  "/cchan/token.txt"
+
+#define SEND_MAX    2000        // bytes in one message (the server takes 8000 characters)
+#define KEY_LENGTH  36          // uhc- and 32 hexadecimal digits
+
+#define POLL_MS     4000
+#define TOKEN_MS    3000        // look for the token file again
+#define REFUSED_MS  30000       // after a refused token or certificate
+#define RETRY_MS    3000        // after a lost connection, doubled up to:
+#define RETRY_MAX   30000
+#define IDLE_MS     15000       // nothing received for this long
+#define ANSWER_MS   60000       // the whole answer
+
+#define LINK_MAGIC  0x4E414843
+
+// How it is going (Link.state). `detail` is an error or an HTTP status.
+#define LINK_STARTING  0
+#define LINK_OK        1
+#define LINK_NO_TOKEN  2
+#define LINK_BAD_TOKEN 3        // the file does not hold a token
+#define LINK_REFUSED   4        // the server does not want it
+#define LINK_ERROR     5        // detail: a network or TLS error
+#define LINK_HTTP      6        // detail: status
+#define LINK_LATER     7        // too many requests
+#define LINK_BUSY      8        // connected, but messages have to wait
+#define LINK_ANSWER    9        // an answer that makes no sense
+#define LINK_STOPPED   10       // set by the window: this program ended
+
+#define OUT_NONE     0
+#define OUT_WAITING  1          // `out` is to be sent
+#define OUT_SENT     2          // the server has it, as message `outId`
+#define OUT_REFUSED  3          // it does not want it: `outDetail`
+
+// Errors of our own, beside UNHOLY_ERR_NET_* and TLS_ERR_*.
+#define ERR_ANSWER  -100
+#define ERR_QUIT    -101
+
+namespace Link {
+    self {
+        U32 magic = LINK_MAGIC
+        U32 port = CHAT_PORT
+        U32 address = 0                 // 0: ask the DNS
+        volatile U8 quit = 0
+        volatile U8 state = LINK_STARTING
+        volatile I64 detail = 0
+
+        // From the window: one message to send. The key stays the same until the
+        // server has it, so that it cannot count twice.
+        volatile U8 sending = OUT_NONE
+        volatile U8 fresh = 0           // just written: do not wait for the next retry
+        I8 key[KEY_LENGTH + 1] = { 0 }  // "": not chosen yet
+        I8 out[SEND_MAX] = { 0 }
+        U32 outLength = 0
+        volatile U64 outId = 0
+        volatile I64 outDetail = 0
+
+        // To the window: one answer with messages, checked by pageOpen.
+        volatile U8 arrived = 0
+        I8 page[PAGE_MAX] = { 0 }
+        U32 pageLength = 0
+        I8 cursor[CURSOR_MAX + 1] = { 0 }   // set by the window once it has the messages
+    }
+
+    // What is written before this is there for the other side after it.
+    U0 barrier() {
+        asm volatile ("" : : : "memory")
+    }
+}
+
+namespace Network {
+    static Link.It* link = nullptr
+    static I8 token[TOKEN_LENGTH + 1] = { 0 }   // "": not read
+    static U32 address = 0
+
+    static I8 request[4096] = { 0 }
+    static U32 requestLength = 0
+    static I8 answer[HEAD_MAX + PAGE_MAX] = { 0 }
+    static AnswerHead head
+
+    static U64 sendAt = 0               // not before these times
+    static U64 pollAt = 0
+    static U64 holdUntil = 0            // the server asked us to wait
+    static U64 retryMs = RETRY_MS
+    static U8 busy = 0
+
+    static_assert(sizeof(request) > SEND_MAX + 3 * CURSOR_MAX + 1024, "request too small")
+
+    static U0 say(U8 state, I64 detail) {
+        link->detail = detail
+        Link.barrier()
+        link->state = state
+    }
+
+    // ---- token -------------------------------------------------------------
+
+    static U8 readToken() {
+        I8 text[128]
+        I64 n = readFile(TOKEN_FILE, 0, text, sizeof(text))
+        if (n < 0) {
+            say(LINK_NO_TOKEN, n)
+            return 0
+        }
+        while (n > 0 && (text[n - 1] == '\n' || text[n - 1] == '\r' || text[n - 1] == ' ')) n--
+        U8 good = tokenValid(text, n) != 0
+        if (good) memcpy(token, text, TOKEN_LENGTH)
+        else say(LINK_BAD_TOKEN, 0)
+        memset(text, 0, sizeof(text))
+        return good
+    }
+
+    static U0 forgetToken() {
+        memset(token, 0, sizeof(token))
+    }
+
+    // ---- requests ----------------------------------------------------------
+
+    static U0 add(const I8* bytes, U32 length) {
+        if (length > sizeof(request) - requestLength) Panic.message("chat: request too long")
+        memcpy(request + requestLength, bytes, length)
+        requestLength += length
+    }
+
+    static U0 add(String s) {
+        add((const I8*)s.handle, s.length)
+    }
+
+    static U0 startRequest(const I8* what) {
+        requestLength = 0
+        add(what)
+    }
+
+    static U0 endHeaders() {
+        add("Host: " CHAT_HOST "\r\nUser-Agent: UnholyChat/1.0\r\nConnection: close\r\nAuthorization: Bearer ")
+        add(token, TOKEN_LENGTH)
+        add("\r\n\r\n")
+    }
+
+    // The cursor is any text: what has a meaning in an address is escaped.
+    static U0 addCursor() {
+        const I8* c = link->cursor[0] ? link->cursor : "0"
+        for (; *c; c++) {
+            U8 plain = (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || *c == '-' || *c == '_' || *c == '.'
+            I8 hex[3] = { '%', "0123456789ABCDEF"[(U8)*c >> 4], "0123456789ABCDEF"[*c & 15] }
+            if (plain) add(c, 1)
+            else add(hex, 3)
+        }
+    }
+
+    // Wait for the whole answer. Returns 0 or an error.
+    static I64 receive(I64 tls) {
+        U64 size = 0
+        U64 start = uptime()
+        U64 last = start
+        while (1) {
+            I32 r = answerHead(answer, size, &head)
+            if (r < 0) return ERR_ANSWER
+            if (r == 1) {
+                if (head.hasLength && head.length > PAGE_MAX) return ERR_ANSWER
+                if (head.hasLength && size - head.start >= head.length) return 0
+                if (!head.hasLength) {
+                    // Only the status counts then, and only for an error.
+                    head.length = 0
+                    return head.status == 200 ? ERR_ANSWER : 0
+                }
+            }
+            if (size == sizeof(answer)) return ERR_ANSWER
+            I64 n = tlsRecv(tls, answer + size, sizeof(answer) - size, 200)
+            if (link->quit) return ERR_QUIT
+            if (n == UNHOLY_ERR_NET_TIMEOUT) {
+                if (uptime() - last > IDLE_MS || uptime() - start > ANSWER_MS) return n
+                continue
+            }
+            if (n == 0) return UNHOLY_ERR_NET_RESET     // the end is missing
+            if (n < 0) return n
+            size += n
+            last = uptime()
+            if (last - start > ANSWER_MS) return UNHOLY_ERR_NET_TIMEOUT
+        }
+    }
+
+    // Send `request`. Returns the HTTP status, with the answer in `answer`, or
+    // an error.
+    static I64 exchange() {
+        I64 r = 0
+        if (address == 0) address = link->address
+        if (address == 0) r = netResolve(CHAT_HOST, &address)
+        if (r == 0) r = tlsConnect(address, link->port, CHAT_HOST)
+        if (r < 0) {
+            address = 0         // it may have moved
+        } else {
+            I64 tls = r
+            r = tlsSend(tls, request, requestLength)
+            if (r >= 0) r = receive(tls)
+            tlsClose(tls)
+        }
+        memset(request, 0, sizeof(request))     // the token
+        return r < 0 ? r : head.status
+    }
+
+    // ---- when it does not work ------------------------------------------------
+
+    static U0 wait(U64 ms) {
+        sendAt = uptime() + ms
+        pollAt = sendAt
+    }
+
+    // Try again later, more and more slowly.
+    static U0 retry() {
+        U64 asked = head.retryAfter > 3600 ? 3600 : head.retryAfter
+        wait(asked * 1000 > retryMs ? asked * 1000 : retryMs)
+        retryMs = retryMs * 2 > RETRY_MAX ? RETRY_MAX : retryMs * 2
+    }
+
+    // `r`: an error, or an HTTP status that is not 200.
+    static U0 trouble(I64 r) {
+        if (r == ERR_QUIT) return
+        if (r < 0) head.retryAfter = 0
+        if (r == ERR_ANSWER) {
+            say(LINK_ANSWER, 0)
+            retry()
+        } else if (r <= TLS_ERR_RANDOM && r >= TLS_ERR_DATE) {
+            say(LINK_ERROR, r)
+            wait(REFUSED_MS)
+        } else if (r < 0) {
+            say(LINK_ERROR, r)
+            retry()
+        } else if (r == 401) {
+            say(LINK_REFUSED, 0)
+            forgetToken()       // read the file again: there may be a new one
+            wait(REFUSED_MS)
+        } else if (r == 429) {
+            say(LINK_LATER, 0)
+            retry()
+            holdUntil = sendAt
+        } else {
+            say(LINK_HTTP, r)
+            retry()
+        }
+    }
+
+    // ---- the two requests --------------------------------------------------------
+
+    // A key no other message ever had: a counter would start again at boot.
+    static U8 chooseKey() {
+        U8 random[32]
+        if (!tlsRandom(random)) {
+            trouble(TLS_ERR_RANDOM)
+            return 0
+        }
+        I8 key[KEY_LENGTH + 1] = "uhc-"
+        for (I32 i = 0; i < 16; i++) {
+            key[4 + 2 * i] = "0123456789abcdef"[random[i] >> 4]
+            key[5 + 2 * i] = "0123456789abcdef"[random[i] & 15]
+        }
+        key[KEY_LENGTH] = 0
+        memcpy(link->key, key, sizeof(key))
+        return 1
+    }
+
+    static U0 sent(U8 result) {
+        Link.barrier()
+        link->sending = result
+    }
+
+    // Returns whether the connection works.
+    static U8 send() {
+        if (link->key[0] == 0 && !chooseKey()) return 0
+        U32 length = link->outLength > SEND_MAX ? SEND_MAX : link->outLength
+
+        startRequest("POST " CHAT_PATH "send HTTP/1.1\r\n")
+        add(String("Content-Type: text/plain; charset=utf-8\r\nContent-Length: ") + length + "\r\nIdempotency-Key: ")
+        add(link->key, KEY_LENGTH)
+        add("\r\n")
+        endHeaders()
+        add(link->out, length)
+
+        I64 r = exchange()
+        const I8* body = answer + head.start
+        unsigned long id = 0
+        busy = 0
+        if (r == 200 && !answerSent(body, head.length, &id)) r = ERR_ANSWER
+        if (r == 200) {
+            link->outId = id
+            sent(OUT_SENT)
+            say(LINK_OK, 0)
+            retryMs = RETRY_MS
+            if (pollAt > uptime() + POLL_MS) pollAt = uptime() + POLL_MS
+            return 1
+        }
+        if (r == 409 && answerError(body, head.length, "BUSY")) {
+            busy = 1
+            say(LINK_BUSY, 0)
+            sendAt = uptime() + RETRY_MS
+            return 1
+        }
+        if (r == 400 || r == 409 || r == 413 || r == 415 || r == 422) {
+            // Trying again would not help.
+            link->outDetail = r
+            sent(OUT_REFUSED)
+            return 1
+        }
+        trouble(r)
+        return 0
+    }
+
+    static U0 poll() {
+        startRequest("GET " CHAT_PATH "messages?after=")
+        addCursor()
+        add(" HTTP/1.1\r\n")
+        endHeaders()
+
+        ChatPage page
+        I64 r = exchange()
+        if (r == 200 && !pageOpen(&page, answer + head.start, head.length)) r = ERR_ANSWER
+        if (r != 200) {
+            trouble(r)
+            return
+        }
+        retryMs = RETRY_MS
+        say(busy ? LINK_BUSY : LINK_OK, 0)
+        // "more" without anything new would have us ask forever.
+        pollAt = page.more && page.left ? 0 : uptime() + POLL_MS
+
+        memcpy(link->page, answer + head.start, head.length)
+        link->pageLength = head.length
+        Link.barrier()
+        link->arrived = 1
+        while (link->arrived && !link->quit) sleep(2)
+    }
+
+    static U0 step() {
+        if (token[0] == 0 && !readToken()) {
+            wait(TOKEN_MS)
+            return
+        }
+        U8 works = 1
+        if (link->sending == OUT_WAITING && uptime() >= sendAt) works = send()
+        if (works && !link->quit && uptime() >= pollAt) poll()
+    }
+
+    I32 run(Link.It* shared) {
+        link = shared
+        if (link->magic != LINK_MAGIC) return 1
+        while (!link->quit) {
+            step()
+            while (!link->quit && uptime() < pollAt && !(link->sending == OUT_WAITING && uptime() >= sendAt)) {
+                if (link->fresh) {
+                    link->fresh = 0
+                    sendAt = holdUntil
+                }
+                sleep(10)
+            }
+        }
+        forgetToken()
+        return 0
+    }
+}

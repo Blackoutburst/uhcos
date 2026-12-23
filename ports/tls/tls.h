@@ -37,6 +37,9 @@ void tlsClose(long connection);
 // A sentence for the user, for any error of these functions or of netResolve.
 const char* tlsErrorText(long error);
 
+// 32 random bytes from the CPU, for keys that must never repeat. 0 = it has none.
+int tlsRandom(unsigned char out[32]);
+
 // BearSSL's number for the last TLS error (BR_ERR_*; 256 + n: the server sent
 // alert n). For bug reports.
 int tlsDetail(void);
