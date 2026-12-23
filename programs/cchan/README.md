@@ -26,8 +26,12 @@ not been sent yet; it goes out by itself once the connection is back, and only
 once. Messages not sent when the window is closed are lost, except when the
 connection works: they then go out first.
 
-The window shows the last 400 bubbles. Characters the font does not have become
-a few letters (`:)`, `->`) or a question mark in a diamond.
+The window opens on the last 100 messages and keeps the last 400 bubbles. A
+server that does not know `GET .../messages?last=<n>` is too old: the window says
+so, and does not load the whole history instead. If the main chat is deleted
+while the window is open, the new one goes on below the old one. Characters the
+font does not have become a few letters (`:)`, `->`) or a question mark in a
+diamond.
 
 ## Files
 
