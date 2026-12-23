@@ -325,6 +325,10 @@ const char* tlsErrorText(long error) {
     return "Network error.";
 }
 
+int tlsRandom(unsigned char out[32]) {
+    return seed(out);
+}
+
 int tlsDetail(void) {
     return detail;
 }
