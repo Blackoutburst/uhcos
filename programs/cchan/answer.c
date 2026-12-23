@@ -268,3 +268,75 @@ unsigned long cleanText(const char* text, unsigned long size, char* out) {
     out[n] = 0;
     return n;
 }
+
+// So that many links which never end do not take long.
+#define LINK_TEXT_MAX    1024
+#define LINK_ADDRESS_MAX 4096
+
+// The bracket that closes the one at `at`, on the same line and at most `max`
+// bytes later, 0 if there is none.
+static const char* closing(const char* at, const char* end, char close, unsigned long max) {
+    char open = *at;
+    int depth = 0;
+    if ((unsigned long)(end - at) > max) end = at + max;
+    for (; at < end && *at != '\n'; at++) {
+        if (*at == open) depth++;
+        if (*at == close && --depth == 0) return at;
+    }
+    return 0;
+}
+
+// The end of the link at `at` (after its last bracket), 0 if that is not one.
+// Its text ends at *textEnd.
+static const char* linkEnd(const char* at, const char* end, const char** textEnd) {
+    const char* stop = closing(at, end, ']', LINK_TEXT_MAX);
+    if (!stop || end - stop < 2 || stop[1] != '(') return 0;
+    int seen = 0;
+    for (const char* c = at + 1; c < stop; c++) {
+        if (*c != ' ') seen = 1;
+        if (*c == ']' && c[1] == '(') return 0;         // a link in a link: the inner one counts
+    }
+    if (!seen) return 0;
+
+    const char* address = stop + 2;
+    const char* last = closing(stop + 1, end, ')', LINK_ADDRESS_MAX);
+    if (!last || (!skip(&address, last, "https://") && !skip(&address, last, "http://")) || address == last) return 0;
+    for (; address < last; address++) if (*address == ' ') return 0;
+    *textEnd = stop;
+    return last + 1;
+}
+
+// The end of the code at `at`: after as many ` as it starts with, or only after
+// the first ones if it is never closed.
+static const char* codeEnd(const char* at, const char* end) {
+    const char* start = at;
+    while (at < end && *at == '`') at++;
+    const char* inside = at;
+    while (at < end) {
+        const char* ticks = at;
+        while (at < end && *at == '`') at++;
+        if (at - ticks == inside - start) return at;
+        if (at == ticks) at++;
+    }
+    return inside;
+}
+
+unsigned long hideLinks(char* text, unsigned long size) {
+    const char* at = text;
+    const char* end = text + size;
+    unsigned long n = 0;
+    while (at < end) {
+        const char* textEnd = 0;
+        const char* next = *at == '[' ? linkEnd(at, end, &textEnd) : 0;
+        if (next) {
+            text[n++] = LINK_START;
+            for (at++; at < textEnd; at++) text[n++] = *at;
+            text[n++] = LINK_END;
+            at = next;
+            continue;
+        }
+        next = *at == '`' ? codeEnd(at, end) : at + 1;
+        while (at < next) text[n++] = *at++;
+    }
+    return n;
+}

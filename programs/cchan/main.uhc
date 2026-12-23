@@ -41,6 +41,7 @@
 #define COLOR_WAITING 0xFBCDB6
 #define COLOR_FAILED  0xE9B7B0
 #define COLOR_TEXT    0x4A2F27
+#define COLOR_LINK    0xA84A2A
 #define COLOR_FAINT   0x9A7565
 #define COLOR_BAR     0xFFD6B8
 #define COLOR_NOTICE  0xFFC9A3
@@ -59,7 +60,8 @@
 #define ORDER_UNSURE   2        // not read when a new conversation began: may be of either
 
 // A paragraph wrapped once and for all: lines one after the other, each
-// NUL-terminated.
+// NUL-terminated. A link starts and ends a new piece of the line, after another
+// NUL: LINK_START or LINK_END, then its text.
 namespace Block {
     self {
         I8* lines = nullptr
@@ -110,8 +112,20 @@ static I64 noticeDetail = 0
 
 // ---- text -----------------------------------------------------------------------
 
+static U8 linkMark(I8 c) {
+    return c == LINK_START || c == LINK_END
+}
+
+// As drawBlock draws it: the marks of links are not seen.
 static I32 widthOf(const I8* s, U32 length, F32 scale) {
-    return textWidth(s, length, scale)
+    I32 w = 0
+    U32 from = 0
+    for (U32 i = 0; i <= length; i++) {
+        if (i < length && !linkMark(s[i])) continue
+        if (i > from) w += textWidth(s + from, i - from, scale)
+        from = i + 1
+    }
+    return w
 }
 
 // The start of the character after the one at `at` in UTF-8 text.
@@ -146,7 +160,7 @@ static U32 lineEndOf(const I8* s, U32 n, U32 at, I32 room) {
 
 static U0 wrap(Block.It* b, const I8* s, U32 n, I32 room) {
     free(b->lines)
-    b->lines = (I8*)malloc(2 * (U64)n + 2)      // at worst a NUL after each byte
+    b->lines = (I8*)malloc(3 * (U64)n + 2)      // at worst a NUL before and after each byte
     b->count = 0
     b->w = 0
     U32 used = 0
@@ -155,14 +169,16 @@ static U0 wrap(Block.It* b, const I8* s, U32 n, I32 room) {
         U32 end = lineEndOf(s, n, at, room)
         I32 w = widthOf(s + at, end - at, SCALE)
         if (w > b->w) b->w = w
-        memcpy(b->lines + used, s + at, end - at)
-        used += end - at
+        for (; at < end; at++) {
+            if (linkMark(s[at])) b->lines[used++] = 0
+            b->lines[used++] = s[at]
+        }
         b->lines[used++] = 0
         b->count++
-        at = end
         while (at < n && s[at] == ' ') at++
         if (at < n && s[at] == '\n') at++
     } while (at < n)
+    b->lines[used] = 0          // no piece follows
 }
 
 static U0 clearBlock(Block.It* b) {
@@ -264,6 +280,7 @@ static U0 addMessage(ChatMessage* m) {
     if (known >= 0) removeBubble((U32)known)    // it belongs to the new conversation
     I8* text = (I8*)malloc(4 * m->length + 1)
     U32 n = (U32)cleanText(m->text, m->length, text)
+    if (!m->mine) n = (U32)hideLinks(text, n)
     U32 at = 0
     for (U32 part = 1; at < n; part++) {
         while (at < n && (text[at] == '\n' || text[at] == ' ')) at++
@@ -440,11 +457,20 @@ static U0 text(I32 x, I32 y, const I8* s, U32 color, F32 scale) {
 }
 
 static U0 drawBlock(Block.It* b, I32 x, I32 y, U32 color) {
-    const I8* line = b->lines
+    const I8* piece = b->lines
+    U8 inLink = 0               // a link may go on in the next line
     for (U32 i = 0; i < b->count; i++, y += lineH) {
-        if (y > -lineH && y < WIN_H) text(x, y, line, color, SCALE)
-        while (*line) line++
-        line++
+        I32 pieceX = x
+        do {
+            if (linkMark(*piece)) inLink = *piece++ == LINK_START
+            U32 n = 0
+            while (piece[n]) n++
+            if (n && y > -lineH && y < WIN_H) {
+                text(pieceX, y, piece, inLink ? COLOR_LINK : color, SCALE)
+                pieceX += widthOf(piece, n, SCALE)
+            }
+            piece += n + 1
+        } while (linkMark(*piece))
     }
 }
 

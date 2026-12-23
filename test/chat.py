@@ -27,6 +27,7 @@ SOURCES = ["programs/cchan/" + name for name in ("main.uhc", "network.uhc", "ans
 WINDOW = (380, 90, 480, 580)        # programs/cchan: x, y, width, height
 PAGE, HERS, MINE = (255, 229, 208), (255, 248, 241), (247, 174, 142)
 WAITING, FAILED, NOTICE = (251, 205, 182), (233, 183, 176), (255, 201, 163)
+LINK = (168, 74, 42)
 
 
 # ---- the server --------------------------------------------------------------------
@@ -395,6 +396,56 @@ def talk():
         window.close()
         expect("a message sent just before closing", chat.mine()[-1] == "Last words" and chat.mine().count("Last words") == 1)
         expect("three keys, all different", len(set(chat.keys)) == 3)
+    expect("no broken rules %r" % chat.problems, not chat.problems)
+
+
+def links():
+    """Links show only their text; what is no link, and our own, all of it."""
+    url = "https://board.example/?project=0123456789abcdef&ticket=fedcba9876543210&view=board"
+    chat = Chat()
+    chat.say("[#133](%s) and [#134](%s) are done." % (url, url))
+    server = Server("good", chat)
+    with uhcos.Machine("chat-links", disk("links")) as os:
+        os.wait_desktop()
+        window = Window(os)
+
+        def heights():
+            """Of the bubbles shown, from the top, in pixels."""
+            rows = "".join("b" if row[18 * 3:19 * 3] == bytes(HERS) or row[-18 * 3:-17 * 3] == bytes(MINE) else " "
+                           for row in window.settled())
+            return [len(run) for run in rows.split()]
+
+        def said(text, who="companion"):
+            chat.say(text, who)
+            reads = chat.reads()
+            os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
+
+        window.open(server.server_port)
+        os.wait_guest("the message", lambda: window.color(HERS) > 0.01)
+        one = heights()
+        expect("the color of links", window.color(LINK) > 0)
+        said("One line.")
+        expect("two links fit in one line %r" % heights(), heights() == one * 2)
+        window.close()
+
+        chat.replace(("you", "Mine: [#133](%s)" % url))
+        window.open(server.server_port)
+        os.wait_guest("the message", lambda: window.color(MINE) > 0.01)
+        expect("our own is shown as typed", heights()[0] > one[0] and window.color(LINK) == 0)
+        said("Not links: a[i](x), [text](ftp://x), [open](https://x and `[code](https://x)`")
+        expect("no link in it", window.color(LINK) == 0)
+        said("A link that wraps: [Show markdown links as text instead of the raw address, in the chat](%s), then text." % url)
+        said("[#1 [urgent] nested](%s), [long](https://x/%s), [wiki](https://x/A_(b))" % (url, "y" * 3000))
+        os.screenshot("shown")
+
+        # As many pieces, and as many lines, as an answer may hold.
+        said("[a](http://b)" * 2500)
+        said("[a](http://b)\n" * 2300)
+        said("[" * 15000 + "[a](http://b" * 1400)
+        said("The end, [really](%s)." % url)
+        os.wait_guest("the end", lambda: window.ends_with(HERS))
+        os.screenshot("many")
+        window.close()
     expect("no broken rules %r" % chat.problems, not chat.problems)
 
 
@@ -847,7 +898,7 @@ def token():
     one("norandom", TOKEN + "\r\n", rdrand=False)
 
 
-PARTS = {f.__name__.strip("_"): f for f in (refused, talk, many, flood, lost, renewed, reused, early, burst, again, old, trouble, token, bytes_, lines, length, head)}
+PARTS = {f.__name__.strip("_"): f for f in (refused, talk, links, many, flood, lost, renewed, reused, early, burst, again, old, trouble, token, bytes_, lines, length, head)}
 
 
 def certificates():

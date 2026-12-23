@@ -61,6 +61,14 @@ int tokenValid(const char* token, unsigned long size);
 // color codes. `out` needs 4 * size + 1 bytes. Returns the length.
 unsigned long cleanText(const char* text, unsigned long size, char* out);
 
+#define LINK_START '\x01'                // cleanText lets neither of these through
+#define LINK_END   '\x02'
+
+// Markdown links in clean text, [text](http or https address), become
+// LINK_START text LINK_END. Anything else that looks like one, or is in `code`,
+// stays as it is. In place, never longer. Returns the new length.
+unsigned long hideLinks(char* text, unsigned long size);
+
 #ifdef __cplusplus
 }
 #endif

@@ -24,6 +24,28 @@ static void check(const char* what, long got, long expected) {
     failures++;
 }
 
+// hideLinks in a block of exactly `size` bytes. The marks must be in pairs, with
+// something between them.
+static char* links(const char* text, unsigned long size) {
+    char* p = copy(text, size);
+    unsigned long n = hideLinks(p, size);
+    unsigned long start = 0;
+    int open = 0;
+    if (n > size) check("hideLinks: longer", n, size);
+    for (unsigned long i = 0; i < n && i < size; i++) {
+        if (p[i] != LINK_START && p[i] != LINK_END) continue;
+        if (open != (p[i] == LINK_END) || (open && i == start + 1)) check("hideLinks: marks", i, -1);
+        open = !open;
+        start = i;
+    }
+    if (open) check("hideLinks: not closed", 1, 0);
+    char* out = malloc(n + 1);
+    memcpy(out, p, n);
+    out[n] = 0;
+    free(p);
+    return out;
+}
+
 // Everything the program does with an answer. Returns the messages read, -1 if
 // it is refused.
 static long readAll(const char* data, unsigned long size) {
@@ -42,6 +64,7 @@ static long readAll(const char* data, unsigned long size) {
         char* clean = malloc(4 * m.length + 1);
         unsigned long n = cleanText(m.text, m.length, clean);
         if (n > 4 * m.length || clean[n] || strlen(clean) != n) check("cleanText", n, -1);
+        free(links(clean, n));
         free(clean);
         count++;
     }
@@ -73,6 +96,21 @@ static void clean(const char* text, const char* expected) {
     }
     free(p);
     free(out);
+}
+
+// What is expected has < and > for the marks.
+static void link_(const char* text, const char* expected) {
+    char* out = links(text, strlen(text));
+    for (char* c = out; *c; c++) *c = *c == LINK_START ? '<' : *c == LINK_END ? '>' : *c;
+    if (strcmp(out, expected)) {
+        printf("hideLinks(%.200s): %.200s instead of %.200s\n", text, out, expected);
+        failures++;
+    }
+    free(out);
+}
+
+static void same(const char* text) {
+    link_(text, text);
 }
 
 #define BAD "\xEF\xBF\xBD"
@@ -138,6 +176,49 @@ static void cases(void) {
     clean("\xF0\x9F\x98\x8A \xE2\x9D\xA4\xEF\xB8\x8F", ":) <3");
     clean("c[255000000;x", "c\xE2\x80\x8B[255000000;x");    // a color code
 
+    link_("See [#133](https://board.example/?project=a&b=1) and [#134](http://b.example).", "See <#133> and <#134>.");
+    link_("[a](https://x)[b](https://y)", "<a><b>");
+    link_("[#1 [urgent] fix](https://x)", "<#1 [urgent] fix>");
+    link_("[wiki](https://x/A_(b))!", "<wiki>!");
+    link_("[a [b](https://x) c](https://y)", "[a <b> c](https://y)");
+    link_("[[b](https://x)", "[<b>");
+    link_("[`f()`](https://x) `a", "<`f()`> `a");
+    link_("`[a](https://x)` [b](https://y)", "`[a](https://x)` <b>");
+    link_("```\n[a](https://x) ` ``\n\n``` [b](https://y)", "```\n[a](https://x) ` ``\n\n``` <b>");
+    link_("`` [a](https://x) `", "`` <a> `");                // code that is not closed
+    same("a[i](x) b[0] [x] (y) [ ] [] () ](https://x)");
+    same("[a](ftp://x) [a](javascript:x) [a](/x) [a]() [a](https://) [a](http:/x)");
+    same("[](https://x) [  ](https://x) [a] (https://x) [a](https://x y)");
+    same("[a\nb](https://x) [a](https://x\ny) [a](\nhttps://x) [a]\n(https://x)");
+    same("[a](https://x");
+    same("[a](https://x(y)");
+    same("[a](https:");
+    same("[a](");
+    same("[a]");
+    same("[a");
+    same("[");
+    same("`");
+    same("");
+    char* large = malloc(PAGE_MAX + 1);
+    strcpy(large, "[a](https://");
+    memset(large + 12, 'x', PAGE_MAX - 12);
+    large[PAGE_MAX] = 0;
+    strcpy(large + 3000, ")");
+    link_(large, "<a>");                                    // a long address
+    large[3000] = 'x';
+    same(large);                                            // far too long
+    // Many that never end: this must not take long.
+    static const char* PIECES[] = { "[", "[a](https://", "[[](", "`", "(", "[]", "[a](https://x)" };
+    for (int i = 0; i < 7; i++) {
+        unsigned long length = strlen(PIECES[i]);
+        for (int k = 0; k < PAGE_MAX; k++) large[k] = PIECES[i][k % length];
+        clock_t began = clock();
+        if (i < 6) same(large);
+        else free(links(large, PAGE_MAX));
+        check("hideLinks: too slow", clock() - began > 2 * CLOCKS_PER_SEC, 0);
+    }
+    free(large);
+
     char token[TOKEN_LENGTH + 2] = "cc_chat_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno-_";
     check("token", tokenValid(token, TOKEN_LENGTH), 1);
     check("short token", tokenValid(token, TOKEN_LENGTH - 1), 0);
@@ -149,7 +230,8 @@ static void cases(void) {
 static long random_(long seconds, long* accepted) {
     static const char* PIECES[] = {
         "ok\n", "cursor 1-2\n", "more 1\n", "count 2\n", "count 999999999999999999\n", "msg 5 you 1 5 0\n",
-        "msg 6 companion 2 4000000000 1\n", "\n", "\xC3\xA9", "\xF0\x9F", "c[255", "99999999999999999", " ", "-", "\r\n\r\n"
+        "msg 6 companion 2 4000000000 1\n", "\n", "\xC3\xA9", "\xF0\x9F", "c[255", "99999999999999999", " ", "-", "\r\n\r\n",
+        "[", "](", "](https://", "](http://x)", ")", "[a](https://b)", "`"
     };
     long runs = 0;
     time_t end = time(0) + seconds;
