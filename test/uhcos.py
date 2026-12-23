@@ -19,6 +19,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "headless")            # all this writes, but the usual build output
 ISO = os.path.join(ROOT, "template-x86_64.iso")
+KERNEL = os.path.join(ROOT, "kernel", "bin-x86_64", "kernel")
 DISK = os.path.join(OUT, "data.img")            # as built; each Machine runs on a copy
 
 UNHOLYC_REPO = "https://github.com/Blackoutburst/unholyc"
@@ -211,6 +212,7 @@ class Machine:
         self.cpu = "qemu64,-apic" + (",+rdrand" if rdrand else ",-rdrand")
         self.date = date or "utc"
         self.programs = 0
+        self.ticks = None           # address of the kernel's clock, see uptime()
         self.reason = ""
         self.process = None
         self.connection = None
@@ -344,6 +346,40 @@ class Machine:
         return path
 
     # -- wait
+
+    def uptime(self):
+        """Seconds by the kernel's own clock. On a busy host it is slower than
+        ours: QEMU then loses timer interrupts."""
+        if self.ticks is None:
+            names = subprocess.run(["nm", "-C", KERNEL], capture_output=True, text=True).stdout
+            found = re.search(r"^([0-9a-f]+) \w Scheduler::ticks$", names, re.M)
+            if not found:
+                raise Failure("no Scheduler::ticks in " + KERNEL)
+            self.ticks = found[1]
+        reply = self.qmp("human-monitor-command", **{"command-line": "x /1gd 0x" + self.ticks})
+        found = re.search(r":\s*(\d+)\s*$", reply)
+        if not found:
+            raise Failure("cannot read the kernel's clock: %r" % reply)
+        return int(found[1]) / 1000
+
+    def wait_guest(self, what, condition, timeout=30):
+        """wait(), with a timeout by the kernel's clock: for what a program does
+        after a time of its own. Ten times that by ours, in case it stops."""
+        end = self.uptime() + timeout
+
+        def ready():
+            late = self.uptime() > end      # first: the condition gets a last look
+            if condition():
+                return True
+            if late:
+                raise Timeout("no %s after %g s of the kernel's clock" % (what, timeout))
+            return False
+
+        self.wait(what, ready, timeout * 10)
+
+    def sleep_guest(self, seconds):
+        end = self.uptime() + seconds
+        self.wait("%g s of the kernel's clock" % seconds, lambda: self.uptime() >= end, seconds * 10)
 
     def wait(self, what, condition, timeout=30):
         """Until condition() is true. `what` is for the messages."""

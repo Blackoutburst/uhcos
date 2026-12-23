@@ -62,6 +62,8 @@ uhcos.main(test)
   (x, y, width, height; it is 1280 x 800) to be exactly one color.
 - The guest reaches a server on this machine's 127.0.0.1 at 10.0.2.2, and the
   internet as usual.
+- `wait_guest` and `sleep_guest` count by the kernel's clock (`uptime`), which is
+  slower than ours on a busy host: use them for what a program does after a time.
 - `click(x, y)` and `wheel(steps)` use the mouse. After `finish`, `os.reason` is
   "reclaimed <n> leaked bytes" if the program did not free everything, else "".
 - `os.qmp(...)` runs any QEMU monitor command.

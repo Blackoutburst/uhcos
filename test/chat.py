@@ -193,12 +193,28 @@ class Window:
 
     def notice(self, what, timeout=30):
         x, y, w, h = WINDOW
-        self.os.wait(what, lambda: self.color(NOTICE, (x, y + h - 76, 10, 24)) > 0.9, timeout)
+        self.os.wait_guest(what, lambda: self.color(NOTICE, (x, y + h - 76, 10, 24)) > 0.9, timeout)
         time.sleep(0.1)
 
     def no_notice(self, what, timeout=60):
         x, y, w, h = WINDOW
-        self.os.wait(what, lambda: self.color(PAGE, (x, y + h - 76, 10, 24)) > 0.9, timeout)
+        self.os.wait_guest(what, lambda: self.color(PAGE, (x, y + h - 76, 10, 24)) > 0.9, timeout)
+
+    def history(self, bottom=0):
+        """The rows of pixels of the history: no scroll bar, no input, and not
+        the last `bottom` ones."""
+        x, y, w, h = WINDOW
+        screen = self.os.screen()
+        return [screen.data[(r * screen.width + x) * 3:(r * screen.width + x + w - 8) * 3]
+                for r in range(y, y + h - 46 - bottom)]
+
+    def ends_with(self, color):
+        """The last bubble has this color, and nowhere is more empty than between
+        two bubbles."""
+        x, y, w, h = WINDOW
+        empty = [row == bytes(PAGE) * (w - 8) for row in self.history()]
+        gap = max(len(run) for run in "".join(" x"[e] for e in empty).split(" "))
+        return gap < 16 and self.color(color, (x, y + h - 46 - 30, w - 8, 14)) > 0.1
 
     def close(self):
         """Click the close box; nothing may be left behind."""
@@ -294,6 +310,57 @@ def talk():
         expect("a message sent just before closing", chat.mine()[-1] == "Last words" and chat.mine().count("Last words") == 1)
         expect("three keys, all different", len(set(chat.keys)) == 3)
     expect("no broken rules %r" % chat.problems, not chat.problems)
+
+
+def full(name, count):
+    """More messages than the window keeps (MAX_BUBBLES, 400)."""
+    chat = Chat()
+    for i in range(1, count):
+        chat.say("Old message %d" % i)
+    chat.say("The newest of %d" % count, "you")     # the only one of this color
+    server = Server("good", chat)
+    with uhcos.Machine("chat-" + name, disk(name)) as os:
+        os.wait_desktop()
+        window = Window(os)
+        window.open(server.server_port)
+        os.wait_guest("all of the history", lambda: chat.reads() and chat.requests[-1][2] == "c%%2B%d" % count, timeout=120)
+        os.wait_guest("the newest at the end, no blank area", lambda: window.ends_with(MINE), timeout=5)
+        os.screenshot("opened")
+
+        # Nothing is typed: it has to appear by itself.
+        chat.say("A reply at the limit.\n\nIn three bubbles.\n\nAll of them new.")
+        os.wait_guest("the reply at the end", lambda: window.ends_with(HERS), timeout=15)
+        os.screenshot("reply")
+
+        os.type("Sent at the limit\n")
+        os.wait("message at the server", lambda: chat.mine()[-1] == "Sent at the limit")
+        reads = chat.reads()
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
+        expect("the message sent is at the end", window.ends_with(MINE))
+
+        # Scrolled up, the oldest go away above: what is shown stays.
+        for _ in range(3):
+            os.keys("pgup")
+        time.sleep(0.5)
+        shown = window.history(40)          # below: "New messages below"
+        chat.say("Arrived while scrolled up")
+        reads = chat.reads()
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
+        expect("the view stayed", window.history(40) == shown)
+        os.screenshot("scrolled")
+        for _ in range(4):
+            os.keys("pgdn")
+        os.wait_guest("the newest at the end again", lambda: window.ends_with(HERS), timeout=5)
+        window.close()
+    expect("no broken rules %r" % chat.problems, not chat.problems)
+
+
+def many():
+    full("many", 450)
+
+
+def flood():
+    full("flood", 1500)
 
 
 def trouble():
@@ -443,10 +510,10 @@ def refused():
 
         for name, server in others.items():
             window.open(server.server_port)
-            time.sleep(2)
+            os.sleep_guest(2)
             window.notice("notice: " + name)
             os.type("secret\n")
-            time.sleep(3)
+            os.sleep_guest(3)
             os.screenshot(name)
             expect("%s: nothing was sent to it" % name, not server.chat.requests)
             window.close()
@@ -455,7 +522,7 @@ def refused():
         window = Window(os, "cchan")
         window.open(good.server_port)
         before = len(chat.requests)
-        time.sleep(3)
+        os.sleep_guest(3)
         window.notice("notice: unknown authority")
         os.screenshot("authority")
         expect("the real program refuses this server", len(chat.requests) == before)
@@ -483,7 +550,7 @@ def token():
     one("norandom", TOKEN + "\r\n", rdrand=False)
 
 
-PARTS = {f.__name__.strip("_"): f for f in (refused, talk, trouble, token, bytes_, lines, length, head)}
+PARTS = {f.__name__.strip("_"): f for f in (refused, talk, many, flood, trouble, token, bytes_, lines, length, head)}
 
 
 def certificates():
