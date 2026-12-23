@@ -10,7 +10,7 @@
 #
 # Does nothing if they are already there. Remove them to do it again.
 set -e
-CC=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+UNHOLY_CC=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")"
 
 VERSION=0.6
@@ -36,9 +36,12 @@ if [ ! -d obj ]; then
     mkdir obj.tmp
     # BR_i386 / BR_amd64 = 0: no SSE / AES-NI code, which needs compiler
     # headers (x86intrin.h) the SDK does not have. Plain C is used instead.
+    # BR_USE_* = 0: no /dev/urandom or time(). A GCC for Linux
+    # defines __unix__, and BearSSL would look for them.
     for f in $(find src/src -name '*.c' | sort); do
-        "$CC" -c "$f" -o "obj.tmp/$(basename "${f%.c}").o" -w \
-            -Ilibc -Isrc/inc -Isrc/src -DBR_i386=0 -DBR_amd64=0
+        "$UNHOLY_CC" -c "$f" -o "obj.tmp/$(basename "${f%.c}").o" -w \
+            -Ilibc -Isrc/inc -Isrc/src -DBR_i386=0 -DBR_amd64=0 \
+            -DBR_USE_URANDOM=0 -DBR_USE_UNIX_TIME=0
     done
     mv obj.tmp obj
 fi
