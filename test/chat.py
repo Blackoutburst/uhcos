@@ -38,7 +38,10 @@ class Chat:
         self.lock = threading.Lock()
         self.messages = []          # (who, bytes, cut)
         self.keys = {}              # Idempotency-Key -> (text, id)
-        self.requests = []          # (time, method, after or key)
+        self.requests = []          # (time, method, after, "last=..." or key)
+        self.limited = 0            # requests over the limit, answered 429
+        self.old = None             # a server without "last": "refuses" or "ignores" it
+        self.cut = ()               # reads (1 = the first) that lose half of their answer
         self.problems = []          # requests that break the API's rules
         self.sent = None            # one-time or lasting trouble: see Handler
         self.read = None
@@ -60,6 +63,11 @@ class Chat:
     def posts(self):
         with self.lock:
             return [r[2] for r in self.requests if r[1] == "POST"]
+
+
+LIMIT = 120         # requests per minute
+PER_PAGE = 20       # messages, and bytes of text, in one answer
+PAGE_BYTES = 32768
 
 
 def page(messages, first, cursor, more=0):
@@ -101,8 +109,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 (self.headers["Authorization"] != "Bearer " + TOKEN, "token")):
                 if wrong:
                     chat.problems.append("%s %s: %s" % (method, detail, what))
-            what = getattr(chat, trouble)
-            if not chat.lasting:
+            recent = [r[0] for r in chat.requests if r[0] > time.monotonic() - 60]
+            over = len(recent) > LIMIT
+            chat.limited += over
+            what = (429, b"error RATE_LIMITED\n", "Retry-After: %d" % (recent[0] + 61 - time.monotonic())) if over \
+                else getattr(chat, trouble)
+            if not chat.lasting and not over:
                 setattr(chat, trouble, None)
         self.trouble = what
         if isinstance(what, tuple):
@@ -113,18 +125,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         chat = self.server.chat
-        after = self.path.split("?after=")[-1]
-        if not self.path.startswith(API + "messages?after="):
+        after = self.path.split("?")[-1].replace("after=", "")
+        last = re.fullmatch(r"last=([1-9][0-9]?|100)", after)
+        if not self.path.startswith(API + "messages?after=c%2B") and self.path != API + "messages?last=100":
             chat.problems.append("GET " + self.path)
         if not self.begin("GET", after, "read"):
             return
         if self.trouble == "slow":
             chat.gate.wait(20)
+        if last and chat.old == "refuses":
+            self.reply(400, b"error BAD_REQUEST\n")
+            return
         with chat.lock:
             # The cursor has characters that mean something in an address.
             seen = int(after[4:]) if after.startswith("c%2B") else 0
-            new = chat.messages[seen:seen + 30]
+            if last and not chat.old:
+                seen = max(0, len(chat.messages) - int(last[1]))
+            new = chat.messages[seen:seen + PER_PAGE]
+            while len(new) > 1 and sum(len(text) for _, text, _ in new) > PAGE_BYTES:
+                new.pop()
             body = page(new, seen + 1, "c+%d" % (seen + len(new)), int(seen + len(new) < len(chat.messages)))
+            cut = sum(1 for r in chat.requests if r[1] == "GET") in chat.cut
+        if cut:
+            self.reply(200, body[:len(body) // 2], length=len(body))
+            return
         self.reply(200, body)
 
     def do_POST(self):
@@ -186,6 +210,7 @@ class Window:
 
     def open(self, port, address="10.0.2.2"):
         self.job = self.os.start("%s %d %s" % (self.program, port, address))
+        self.began, self.began_guest = time.monotonic(), self.os.uptime()
         self.os.wait("chat window", lambda: self.color(PAGE) > 0.3)
 
     def color(self, color, box=WINDOW):
@@ -215,6 +240,30 @@ class Window:
         empty = [row == bytes(PAGE) * (w - 8) for row in self.history()]
         gap = max(len(run) for run in "".join(" x"[e] for e in empty).split(" "))
         return gap < 16 and self.color(color, (x, y + h - 46 - 30, w - 8, 14)) > 0.1
+
+    def everything(self):
+        """The whole history, one screen after the other from the end."""
+        def settled():
+            now = self.history()
+            while True:
+                self.os.sleep_guest(0.3)
+                now, last = self.history(), now
+                if now == last:
+                    return now
+
+        self.os.click(WINDOW[0] + 60, WINDOW[1] + WINDOW[3] - 20)      # the mouse out of the picture
+        for _ in range(20):
+            self.os.keys("pgdn")
+        self.os.sleep_guest(1)
+        screens = [settled()]
+        tries = 0
+        while tries < 2:        # no change twice: the top, not a lost key
+            self.os.keys("pgup")
+            screen = settled()
+            tries = tries + 1 if screen == screens[-1] else 0
+            if not tries:
+                screens.append(screen)
+        return screens
 
     def close(self):
         """Click the close box; nothing may be left behind."""
@@ -313,18 +362,24 @@ def talk():
 
 
 def full(name, count):
-    """More messages than the window keeps (MAX_BUBBLES, 400)."""
+    """A long history: only its end is loaded, in as many requests for any
+    length. That is more bubbles than the window keeps (MAX_BUBBLES, 400)."""
     chat = Chat()
     for i in range(1, count):
-        chat.say("Old message %d" % i)
+        chat.say("Old message %d\n\nIt has\n\nfive\n\nbubbles\n\nin all" % i)
     chat.say("The newest of %d" % count, "you")     # the only one of this color
     server = Server("good", chat)
     with uhcos.Machine("chat-" + name, disk(name)) as os:
         os.wait_desktop()
         window = Window(os)
         window.open(server.server_port)
-        os.wait_guest("all of the history", lambda: chat.reads() and chat.requests[-1][2] == "c%%2B%d" % count, timeout=120)
-        os.wait_guest("the newest at the end, no blank area", lambda: window.ends_with(MINE), timeout=5)
+        os.wait_guest("the newest at the end, no blank area", lambda: window.ends_with(MINE), timeout=60)
+        uhcos.log("%d messages: the newest is there %.1f s after Enter, %.1f s by the kernel's clock"
+                  % (count, time.monotonic() - window.began, os.uptime() - window.began_guest))
+        os.wait_guest("a poll", lambda: chat.requests[-1][2] == "c%%2B%d" % count)
+        asked = [r[2] for r in chat.requests]
+        expect("5 requests for the newest 100 of %d, then polls" % count, asked[:6] ==
+               ["last=100"] + ["c%%2B%d" % (count - 100 + i) for i in (20, 40, 60, 80, 100)])
         os.screenshot("opened")
 
         # Nothing is typed: it has to appear by itself.
@@ -356,11 +411,108 @@ def full(name, count):
 
 
 def many():
-    full("many", 450)
+    full("many", 500)
 
 
 def flood():
-    full("flood", 1500)
+    full("flood", 10000)
+
+
+def lost():
+    """Connections lost while the history loads and after: no message is missing
+    or there twice. A window opened later, without trouble, shows the same."""
+    chat = Chat()
+    for i in range(1, 51):
+        chat.say("Message %d" % i, "you" if i % 7 == 0 else "companion")
+    chat.cut = (1, 3)
+    server = Server("good", chat)
+    port = server.server_port
+    with uhcos.Machine("chat-lost", disk("lost")) as os:
+        os.wait_desktop()
+        window = Window(os)
+        window.open(port)
+        os.wait_guest("the first answer", lambda: chat.reads() >= 3)
+        for i in range(51, 56):
+            chat.say("Message %d, while it loads" % i)
+        os.wait_guest("all of the history", lambda: chat.requests[-1][2] == "c%2B55", timeout=60)
+        expect("continued where it was", [r[2] for r in chat.requests][:6] ==
+               ["last=100", "last=100", "c%2B20", "c%2B20", "c%2B40", "c%2B55"])
+
+        server.stop()
+        window.notice("notice: no connection")
+        for i in range(56, 81):         # more than one answer holds
+            chat.say("Message %d, while offline" % i)
+        os.type("mine, while offline\n")
+        server = Server("good", chat, port)
+        window.no_notice("connected again")
+        os.wait_guest("the message at the server", lambda: chat.mine()[-1] == "mine, while offline")
+        chat.say("Message 82, after it")
+        os.wait_guest("all of it", lambda: chat.requests[-1][2] == "c%2B82")
+        expect("asked for the last messages only at the start", [r[2] for r in chat.requests].count("last=100") == 2)
+        after = window.everything()
+        os.screenshot("after")
+        window.close()
+
+        window.open(port)
+        os.wait_guest("all of the history", lambda: chat.requests[-1][2] == "c%2B82")
+        fresh = window.everything()
+        os.screenshot("fresh")
+        expect("in order, the same %d screens as without trouble" % len(fresh), after == fresh)
+        window.close()
+    expect("no broken rules %r" % chat.problems, not chat.problems)
+
+
+def again():
+    """Opened and closed five times: far from the limit of requests."""
+    chat = Chat()
+    for i in range(1, 10000):
+        chat.say("Old message %d" % i)
+    chat.say("The newest", "you")
+    server = Server("good", chat)
+    with uhcos.Machine("chat-again", disk("again")) as os:
+        os.wait_desktop()
+        window = Window(os)
+        began = os.uptime()
+        for i in range(5):
+            window.open(server.server_port)
+            os.wait_guest("the newest at the end", lambda: window.ends_with(MINE), timeout=60)
+            window.close()
+        uhcos.log("opened and closed 5 times in %.0f s of the kernel's clock, %.0f s of ours: %d requests"
+                  % (os.uptime() - began, chat.requests[-1][0] - chat.requests[0][0], len(chat.requests)))
+    # All of them, so in any one minute too.
+    expect("less than half of the limit, no 429", len(chat.requests) < LIMIT / 2 and not chat.limited)
+    expect("no broken rules %r" % chat.problems, not chat.problems)
+
+
+def old():
+    """A server that does not know "last" yet: a notice, not the whole history."""
+    for how, most in (("refuses", 1), ("ignores", 7)):
+        chat = Chat()
+        for i in range(1, 10001):
+            chat.say("Old message %d" % i)
+        chat.old = how
+        server = Server("good", chat)
+        with uhcos.Machine("chat-old-" + how, disk("old-" + how)) as os:
+            os.wait_desktop()
+            window = Window(os)
+            window.open(server.server_port)
+            os.wait_guest("the last read", lambda: chat.reads() == most)
+            window.notice("notice: too old")
+            os.type("for later\n")
+            os.sleep_guest(10)
+            os.screenshot("notice")
+            expect("%s it: %d reads, no more" % (how, most), chat.reads() == most)
+            expect("the message waits", not chat.posts() and window.color(WAITING) > 0.005)
+            if how == "refuses":
+                # It is updated while the window is open.
+                chat.old = None
+                window.no_notice("it works after an update")
+                os.wait_guest("the message at the server", lambda: chat.mine() == ["for later"])
+                os.wait_guest("all of it", lambda: chat.requests[-1][2] == "c%2B10001")
+                os.wait_guest("it is at the end", lambda: window.ends_with(MINE), timeout=10)
+                os.screenshot("updated")
+            window.close()
+        expect("no broken rules %r" % chat.problems, not chat.problems)
 
 
 def trouble():
@@ -550,7 +702,7 @@ def token():
     one("norandom", TOKEN + "\r\n", rdrand=False)
 
 
-PARTS = {f.__name__.strip("_"): f for f in (refused, talk, many, flood, trouble, token, bytes_, lines, length, head)}
+PARTS = {f.__name__.strip("_"): f for f in (refused, talk, many, flood, lost, again, old, trouble, token, bytes_, lines, length, head)}
 
 
 def certificates():
