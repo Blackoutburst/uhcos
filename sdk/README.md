@@ -67,8 +67,11 @@ int main(int argc, char** argv) {
   lines (`textSize` still gives the line height). Example: `programs/browser`.
 - Images (v11): `imageDecode` turns a PNG, JPEG, GIF, BMP... file in memory
   into pixels (the kernel's stb_image). Example: `programs/browser`.
-- TLS: not in the kernel. `ports/bearssl` builds BearSSL for programs to
-  link with; `programs/browser/tls.c` shows how (certificates not checked).
+- Date (v13): `date` gives the seconds since 1970 from the computer's CMOS
+  clock, taken as UTC. Example: `ports/tls`.
+- TLS: not in the kernel. `ports/tls` opens connections that check who the
+  server is (`programs/tlsget` shows how), with BearSSL from `ports/bearssl`.
+  The browser has its own `tls.c`, which does not check certificates.
 - Programs run as tasks, preempted every 10 ms: a busy loop does not freeze the
   OS. Start one in the background with `prog args &`; `ps` lists tasks, `kill <id>`
   or Ctrl+C (foreground) stops one.

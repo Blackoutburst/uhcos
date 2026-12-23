@@ -1,3 +1,6 @@
+#define __UNHOLY_KERNEL__
+#include <unholy.h>     // UNHOLY_ERR_NO_DATE
+
 #define PIT_HZ 1193182
 
 namespace Clock {
@@ -40,4 +43,63 @@ namespace Clock {
         return (end - start) / ms
     }
 
+    // ---- date: the battery-backed CMOS clock ----------------------------
+
+    static U8 __cmos(U8 index) {
+        IrqGuard g      // two ports, one after the other
+        IOPort.out(0x70, index)
+        return IOPort.in(0x71)
+    }
+
+    // Second, minute, hour, day, month, year (two digits), as stored.
+    static U0 __cmosDate(U8* out) {
+        static const U8 INDEX[6] = { 0, 2, 4, 7, 8, 9 }
+        for (I32 i = 0; i < 6; i++) out[i] = __cmos(INDEX[i])
+    }
+
+    // Seconds since 1970-01-01, or UNHOLY_ERR_NO_DATE: dead battery, no
+    // clock, or not a date. The clock does not say its time zone: it is taken
+    // as UTC. Years are 2000 to 2099.
+    I64 date() {
+        if (!(__cmos(0x0D) & 0x80)) return UNHOLY_ERR_NO_DATE      // power was lost
+
+        // Once a second the clock changes them, one by one: read them twice.
+        U8 d[6]
+        U8 again[6]
+        U8 ok = 0
+        for (I32 tries = 0; tries < 20 && !ok; tries++) {
+            if (tries) Scheduler.sleep(1)
+            if (__cmos(0x0A) & 0x80) continue       // changing now
+            __cmosDate(d)
+            __cmosDate(again)
+            ok = memcmp(d, again, 6) == 0
+        }
+        if (!ok) return UNHOLY_ERR_NO_DATE
+
+        U8 format = __cmos(0x0B)
+        U8 pm = !(format & 0x02) && (d[2] & 0x80)
+        if (pm) d[2] &= 0x7F
+        if (!(format & 0x04)) {
+            for (I32 i = 0; i < 6; i++) {       // 0x59 is 59
+                if ((d[i] & 15) > 9 || (d[i] >> 4) > 9) return UNHOLY_ERR_NO_DATE
+                d[i] = (d[i] >> 4) * 10 + (d[i] & 15)
+            }
+        }
+        if (!(format & 0x02)) {                 // 12 AM is 0, 12 PM is 12
+            if (d[2] < 1 || d[2] > 12) return UNHOLY_ERR_NO_DATE
+            d[2] = d[2] % 12 + (pm ? 12 : 0)
+        }
+
+        static const U8 DAYS[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+        U32 year = d[5]
+        U32 month = d[4]
+        if (d[0] > 59 || d[1] > 59 || d[2] > 23 || year > 99 || month < 1 || month > 12) return UNHOLY_ERR_NO_DATE
+        U8 leap = year % 4 == 0
+        if (d[3] < 1 || d[3] > DAYS[month - 1] + (month == 2 && leap)) return UNHOLY_ERR_NO_DATE
+
+        U64 days = 10957 + year * 365 + (year + 3) / 4 + d[3] - 1     // 10957: 2000-01-01
+        for (U32 m = 1; m < month; m++) days += DAYS[m - 1]
+        if (month > 2 && leap) days++
+        return (I64)(days * 86400 + d[2] * 3600 + d[1] * 60 + d[0])
+    }
 }

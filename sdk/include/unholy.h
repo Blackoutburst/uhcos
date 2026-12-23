@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define UNHOLY_API_VERSION 12
+#define UNHOLY_API_VERSION 13
 
 #include "unholy_keys.h"   // KEY_*, MOD_*, MOUSE_*
 #include "unholy_task.h"   // TASK_*
@@ -146,6 +146,10 @@ typedef struct KernelApi {
                                                 // pixels the first `length` bytes of text take when drawn
                                                 // by drawText (color codes count for nothing)
                                                 // them. 0 = not one of those, or more than 4096 pixels wide or high
+
+    // v13: date
+    long (*date)(void);                         // seconds since 1970-01-01, from the computer's clock (CMOS), which
+                                                // is taken as UTC. UNHOLY_ERR_NO_DATE = it has no valid date
 } KernelApi;
 
 // Errors (spawn, readDir, setCwd, kill, files)
@@ -159,6 +163,7 @@ typedef struct KernelApi {
 #define UNHOLY_ERR_NET_NO_HOST -53   // no such name
 #define UNHOLY_ERR_NET_FULL    -54   // too many sockets
 #define UNHOLY_ERR_NET_BAD_SOCKET -55
+#define UNHOLY_ERR_NO_DATE     -56   // date
 
 // Signature of a program's entry point (_start, provided by crt0).
 typedef int (*UnholyEntry)(const KernelApi* api, int argc, char** argv);
@@ -230,6 +235,7 @@ static inline unsigned int* imageDecode(const void* data, unsigned long size, in
 static inline int textWidth(const char* text, unsigned long length, float scale) {
     return __kapi->textWidth(text, length, scale);
 }
+static inline long date(void)                                   { return __kapi->date(); }
 #endif
 
 #ifdef __cplusplus
