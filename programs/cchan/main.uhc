@@ -346,6 +346,7 @@ static String noticeText(U8 state, I64 detail) {
     if (state == LINK_LATER) return "Too many requests: waiting for as long as the server asked."
     if (state == LINK_HTTP) return String("The server has a problem (HTTP ") + detail + "). Trying again..."
     if (state == LINK_ANSWER) return "The server's answer makes no sense. Trying again..."
+    if (state == LINK_OLD) return "The server is too old for this program: it cannot start at the last messages. Nothing more is loaded. Trying again..."
     if (state == LINK_STOPPED) return String("The network side stopped (") + detail + "). Starting it again..."
     if (detail == TLS_ERR_RANDOM) return "This computer has no safe random numbers (RDRAND), so no safe connection. QEMU has them with -cpu qemu64,+rdrand."
     String why = tlsErrorText((long)detail)

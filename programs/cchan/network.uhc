@@ -17,6 +17,9 @@
 #define SEND_MAX    2000        // bytes in one message (the server takes 8000 characters)
 #define KEY_LENGTH  36          // uhc- and 32 hexadecimal digits
 
+#define START_LAST  "100"       // open on this many messages, the most the server gives
+#define START_MAX   120         // more than that with those that arrive meanwhile: see poll()
+
 #define POLL_MS     4000
 #define TOKEN_MS    3000        // look for the token file again
 #define REFUSED_MS  30000       // after a refused token or certificate
@@ -39,6 +42,7 @@
 #define LINK_BUSY      8        // connected, but messages have to wait
 #define LINK_ANSWER    9        // an answer that makes no sense
 #define LINK_STOPPED   10       // set by the window: this program ended
+#define LINK_OLD       11       // the server cannot start at the last messages
 
 #define OUT_NONE     0
 #define OUT_WAITING  1          // `out` is to be sent
@@ -72,7 +76,7 @@ namespace Link {
         volatile U8 arrived = 0
         I8 page[PAGE_MAX] = { 0 }
         U32 pageLength = 0
-        I8 cursor[CURSOR_MAX + 1] = { 0 }   // set by the window once it has the messages
+        I8 cursor[CURSOR_MAX + 1] = { 0 }   // set by the window once it has the messages, "": none yet
     }
 
     // What is written before this is there for the other side after it.
@@ -96,6 +100,8 @@ namespace Network {
     static U64 holdUntil = 0            // the server asked us to wait
     static U64 retryMs = RETRY_MS
     static U8 busy = 0
+    static U8 opening = 1               // until we have the newest message
+    static U32 loaded = 0               // messages since then, without trouble
 
     static_assert(sizeof(request) > SEND_MAX + 3 * CURSOR_MAX + 1024, "request too small")
 
@@ -151,8 +157,7 @@ namespace Network {
 
     // The cursor is any text: what has a meaning in an address is escaped.
     static U0 addCursor() {
-        const I8* c = link->cursor[0] ? link->cursor : "0"
-        for (; *c; c++) {
+        for (const I8* c = link->cursor; *c; c++) {
             U8 plain = (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || *c == '-' || *c == '_' || *c == '.'
             I8 hex[3] = { '%', "0123456789ABCDEF"[(U8)*c >> 4], "0123456789ABCDEF"[*c & 15] }
             if (plain) add(c, 1)
@@ -229,6 +234,7 @@ namespace Network {
     static U0 trouble(I64 r) {
         if (r == ERR_QUIT) return
         if (r < 0) head.retryAfter = 0
+        loaded = 0
         if (r == ERR_ANSWER) {
             say(LINK_ANSWER, 0)
             retry()
@@ -250,6 +256,16 @@ namespace Network {
             say(LINK_HTTP, r)
             retry()
         }
+    }
+
+    // A server that does not know "last": starting at the first message instead
+    // would load the whole history. Ask again later, it may be updated.
+    static U0 tooOld() {
+        say(LINK_OLD, 0)
+        link->cursor[0] = 0
+        loaded = 0
+        wait(REFUSED_MS)
+        holdUntil = sendAt
     }
 
     // ---- the two requests --------------------------------------------------------
@@ -318,7 +334,8 @@ namespace Network {
     }
 
     static U0 poll() {
-        startRequest("GET " CHAT_PATH "messages?after=")
+        U8 first = link->cursor[0] == 0
+        startRequest(first ? "GET " CHAT_PATH "messages?last=" START_LAST : "GET " CHAT_PATH "messages?after=")
         addCursor()
         add(" HTTP/1.1\r\n")
         endHeaders()
@@ -326,9 +343,22 @@ namespace Network {
         ChatPage page
         I64 r = exchange()
         if (r == 200 && !pageOpen(&page, answer + head.start, head.length)) r = ERR_ANSWER
+        if (r == 400 && first) {
+            tooOld()
+            return
+        }
         if (r != 200) {
             trouble(r)
             return
+        }
+        if (opening) {
+            // It may also ignore "last": then this goes on and on.
+            loaded += page.left
+            if (page.more && loaded > START_MAX) {
+                tooOld()
+                return
+            }
+            opening = page.more != 0
         }
         retryMs = RETRY_MS
         say(busy ? LINK_BUSY : LINK_OK, 0)
@@ -342,25 +372,32 @@ namespace Network {
         while (link->arrived && !link->quit) sleep(2)
     }
 
+    // Not before the server showed that it can give us the answers.
+    static U8 canSend() {
+        return link->sending == OUT_WAITING && (!opening || loaded) && uptime() >= sendAt
+    }
+
     static U0 step() {
         if (token[0] == 0 && !readToken()) {
             wait(TOKEN_MS)
             return
         }
         U8 works = 1
-        if (link->sending == OUT_WAITING && uptime() >= sendAt) works = send()
+        if (canSend()) works = send()
         if (works && !link->quit && uptime() >= pollAt) poll()
     }
 
     I32 run(Link.It* shared) {
         link = shared
         if (link->magic != LINK_MAGIC) return 1
+        opening = link->cursor[0] == 0      // else one before us stopped
         while (!link->quit) {
             step()
-            while (!link->quit && uptime() < pollAt && !(link->sending == OUT_WAITING && uptime() >= sendAt)) {
+            while (!link->quit && uptime() < pollAt && !canSend()) {
                 if (link->fresh) {
                     link->fresh = 0
                     sendAt = holdUntil
+                    if (opening && !loaded) pollAt = holdUntil
                 }
                 sleep(10)
             }
