@@ -7,6 +7,7 @@ make headless                       # build everything, boot, load a page in the
 python3 test/browser.py --no-build  # the same, with what is already built
 python3 test/tls.py --no-build      # ports/tls: which servers it accepts and refuses
 python3 test/chat.py --no-build     # programs/cchan with a server that runs here
+python3 test/chat.py --no-build many flood  # only these parts: time to open, requests
 python3 test/answer.py              # its reading of hostile answers, without QEMU
 python3 test/programs.py --no-build # Machine.finish, the wait for a program's end
 ```

@@ -18,7 +18,7 @@
 #define KEY_LENGTH  36          // uhc- and 32 hexadecimal digits
 
 #define START_LAST  "100"       // open on this many messages, the most the server gives
-#define START_MAX   120         // more than that with those that arrive meanwhile: see poll()
+#define START_MAX   120         // more than that, even with new ones meanwhile, is a server too old
 
 #define POLL_MS     4000
 #define TOKEN_MS    3000        // look for the token file again
@@ -101,7 +101,7 @@ namespace Network {
     static U64 retryMs = RETRY_MS
     static U8 busy = 0
     static U8 opening = 1               // until we have the newest message
-    static U32 loaded = 0               // messages since then, without trouble
+    static U32 loaded = 0               // messages so far while opening
 
     static_assert(sizeof(request) > SEND_MAX + 3 * CURSOR_MAX + 1024, "request too small")
 
