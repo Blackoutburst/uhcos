@@ -1,0 +1,596 @@
+// Chat with C-chan, in a window.
+//
+//   cchan [port] [address]
+//
+// Needs a token in /cchan/token.txt on the data disk: see README.md.
+// port, address: connect there instead (tests). The server still has to prove
+// that it is blackoutburst.com.
+//
+// The window never waits for the network: network.uhc does, as a second program
+// started from here (`cchan link <address of the Link>`), and hands over what
+// arrives. What the server sends is checked in answer.c.
+//
+// Keys: Enter send, Up / Down / Page Up / Page Down (or the wheel) scroll,
+// Left / Right / Home / End move in the text being typed.
+
+#include <answer.h>
+#include <tls.h>
+
+#define WIN_W       480
+#define WIN_H       580
+#define BAR_H       46          // the text being typed
+#define MARGIN      12
+#define SCROLL_W    8
+#define PAD_X       12          // inside a bubble
+#define PAD_Y       7
+#define RADIUS      12
+#define BUBBLE_W    330         // the widest text in a bubble
+#define GAP         10          // between two messages
+#define GAP_PART    4           // between two bubbles of one message
+#define SCALE       0.28f
+#define SCALE_NOTE  0.22f
+
+#define MAX_BUBBLES 400         // the oldest are dropped
+#define MAX_PARTS   40          // bubbles of one message
+#define MAX_WAITING 20          // messages not sent yet
+#define MAX_LINE    512         // bytes in one line on the screen
+
+#define COLOR_PAGE    0xFFE5D0
+#define COLOR_HERS    0xFFF8F1
+#define COLOR_MINE    0xF7AE8E
+#define COLOR_WAITING 0xFBCDB6
+#define COLOR_FAILED  0xE9B7B0
+#define COLOR_TEXT    0x4A2F27
+#define COLOR_FAINT   0x9A7565
+#define COLOR_BAR     0xFFD6B8
+#define COLOR_NOTICE  0xFFC9A3
+#define COLOR_LINE    0xE59A78
+
+#define BUBBLE_DONE    0
+#define BUBBLE_WAITING 1        // not sent yet
+#define BUBBLE_FAILED  2        // refused by the server
+
+// A paragraph wrapped once and for all: lines one after the other, each
+// NUL-terminated.
+namespace Block {
+    self {
+        I8* lines = nullptr
+        U32 count = 0
+        I32 w = 0
+    }
+}
+
+namespace Bubble {
+    self {
+        U64 id = 0              // of the message, 0: not known yet
+        U8 mine = 0
+        U8 state = BUBBLE_DONE
+        Block.It text
+        I32 y = 0               // in the history, not the window
+        I32 h = 0
+    }
+}
+
+static U64 win = 0
+static U32* px = nullptr
+static U8 dirty = 1
+static U8 focused = 1
+static U8 blink = 0
+static I32 lineH = 0
+
+static Bubble.It bubbles[MAX_BUBBLES]
+static U32 bubbleCount = 0
+static I32 historyH = 0
+static I32 scrollY = 0
+static U8 unseen = 0                // something arrived below what is shown
+
+static String input = ""
+static I32 cursor = 0
+static List<String> outbox          // the waiting bubbles' text, in order
+
+static Link.It link
+static String program = ""          // our own name, to start network.uhc
+static I64 network = 0              // its id, 0: not running
+static U64 networkAt = 0            // when to start it again
+static Block.It notice              // what is wrong, above the input
+static U8 noticeState = 255         // the Link.state and detail it is about
+static I64 noticeDetail = 0
+
+// ---- text -----------------------------------------------------------------------
+
+static I32 widthOf(const I8* s, U32 length, F32 scale) {
+    return textWidth(s, length, scale)
+}
+
+// The start of the character after the one at `at` in UTF-8 text.
+static U32 charAfter(const I8* s, U32 length, U32 at) {
+    if (at >= length) return length
+    at++
+    while (at < length && ((U8)s[at] & 0xC0) == 0x80) at++
+    return at
+}
+
+// Where the line starting at `at` ends: after the last word that fits, or inside
+// a word longer than a line.
+static U32 lineEndOf(const I8* s, U32 n, U32 at, I32 room) {
+    U32 end = at
+    while (end < n && s[end] != '\n') {
+        U32 next = end
+        while (next < n && s[next] == ' ') next++
+        while (next < n && s[next] != ' ' && s[next] != '\n') next++
+        if (next - at > MAX_LINE || widthOf(s + at, next - at, SCALE) > room) break
+        end = next
+    }
+    if (end > at || at == n || s[at] == '\n') return end
+
+    end = charAfter(s, n, at)
+    while (end < n && s[end] != '\n') {
+        U32 next = charAfter(s, n, end)
+        if (next - at > MAX_LINE || widthOf(s + at, next - at, SCALE) > room) break
+        end = next
+    }
+    return end
+}
+
+static U0 wrap(Block.It* b, const I8* s, U32 n, I32 room) {
+    free(b->lines)
+    b->lines = (I8*)malloc(2 * (U64)n + 2)      // at worst a NUL after each byte
+    b->count = 0
+    b->w = 0
+    U32 used = 0
+    U32 at = 0
+    do {
+        U32 end = lineEndOf(s, n, at, room)
+        I32 w = widthOf(s + at, end - at, SCALE)
+        if (w > b->w) b->w = w
+        memcpy(b->lines + used, s + at, end - at)
+        used += end - at
+        b->lines[used++] = 0
+        b->count++
+        at = end
+        while (at < n && s[at] == ' ') at++
+        if (at < n && s[at] == '\n') at++
+    } while (at < n)
+}
+
+static U0 clearBlock(Block.It* b) {
+    free(b->lines)
+    b->lines = nullptr
+    b->count = 0
+    b->w = 0
+}
+
+// ---- history --------------------------------------------------------------------
+
+static I32 viewH() {
+    return WIN_H - BAR_H - (notice.count ? (I32)notice.count * lineH + 2 * PAD_Y : 0)
+}
+
+static I32 maxScroll() {
+    return historyH > viewH() ? historyH - viewH() : 0
+}
+
+static U0 scrollTo(I32 y) {
+    if (y > maxScroll()) y = maxScroll()
+    if (y < 0) y = 0
+    if (y == maxScroll()) unseen = 0
+    scrollY = y
+    dirty = 1
+}
+
+// Give every bubble its place again. What is shown stays, unless that was the
+// end: then the new end is.
+static U0 place(U8 toEnd) {
+    I32 y = MARGIN
+    for (U32 i = 0; i < bubbleCount; i++) {
+        Bubble.It* b = &bubbles[i]
+        if (i) y += b->id && b->id == b[-1].id ? GAP_PART : GAP
+        b->y = y
+        b->h = (I32)b->text.count * lineH + 2 * PAD_Y + (b->state == BUBBLE_FAILED ? lineH : 0)
+        y += b->h
+    }
+    historyH = y + MARGIN
+    scrollTo(toEnd ? maxScroll() : scrollY)
+}
+
+static U0 removeBubble(U32 index) {
+    if (index >= bubbleCount) return
+    clearBlock(&bubbles[index].text)
+    for (U32 i = index; i + 1 < bubbleCount; i++) bubbles[i] = bubbles[i + 1]
+    bubbleCount--
+    bubbles[bubbleCount] = Bubble.It()
+}
+
+// New bubbles go before the ones still waiting to be sent.
+static U0 addBubble(U64 id, U8 mine, U8 state, const I8* text, U32 length) {
+    if (bubbleCount == MAX_BUBBLES) {
+        // Never a waiting one: MAX_WAITING is far less.
+        if (bubbleCount > 1) scrollY -= bubbles[1].y - bubbles[0].y
+        removeBubble(0)
+    }
+    U32 at = bubbleCount
+    while (state == BUBBLE_DONE && at > 0 && bubbles[at - 1].state == BUBBLE_WAITING) at--
+    for (U32 i = bubbleCount; i > at; i--) bubbles[i] = bubbles[i - 1]
+    bubbleCount++
+    bubbles[at] = Bubble.It()
+    bubbles[at].id = id
+    bubbles[at].mine = mine
+    bubbles[at].state = state
+    wrap(&bubbles[at].text, text, length, BUBBLE_W)
+}
+
+static I32 findMessage(U64 id) {
+    for (U32 i = 0; i < bubbleCount; i++) if (id && bubbles[i].id == id) return (I32)i
+    return -1
+}
+
+static I32 firstWaiting() {
+    for (U32 i = 0; i < bubbleCount; i++) if (bubbles[i].state == BUBBLE_WAITING) return (I32)i
+    return -1
+}
+
+// Where the blank line at or after `at` starts, `n` if there is none.
+static U32 blankLine(const I8* s, U32 n, U32 at) {
+    for (; at < n; at++) {
+        if (s[at] != '\n') continue
+        U32 next = at + 1
+        while (next < n && s[next] == ' ') next++
+        if (next < n && s[next] == '\n') return at
+    }
+    return n
+}
+
+// C-chan sends several short messages as one, with blank lines between them.
+static U0 addMessage(ChatMessage* m) {
+    if (findMessage(m->id) >= 0) return
+    I8* text = (I8*)malloc(4 * m->length + 1)
+    U32 n = (U32)cleanText(m->text, m->length, text)
+    U32 at = 0
+    for (U32 part = 1; at < n; part++) {
+        while (at < n && (text[at] == '\n' || text[at] == ' ')) at++
+        U32 next = m->mine || part == MAX_PARTS ? n : blankLine(text, n, at)
+        U32 end = next
+        while (end > at && (text[end - 1] == '\n' || text[end - 1] == ' ')) end--
+        if (end > at) addBubble(m->id, m->mine, BUBBLE_DONE, text + at, end - at)
+        at = next
+    }
+    if (m->cut) addBubble(m->id, m->mine, BUBBLE_DONE, "[...]", 5)
+    free(text)
+}
+
+// ---- the network side --------------------------------------------------------------
+
+static U0 startNetwork() {
+    I8 where[19] = "0x"
+    for (I32 i = 0; i < 16; i++) where[2 + i] = "0123456789abcdef"[((U64)&link >> (60 - 4 * i)) & 15]
+    where[18] = 0
+    const I8* argv[3] = { (const I8*)program.handle, "link", where }
+    // Where the terminal looks. Not the bare name: /cchan is a directory.
+    String first = program.contains("/") ? program : program + ".elf"
+    String second = program.contains("/") ? program + ".elf" : String("/bin/") + program + ".elf"
+    I64 id = spawn((const I8*)first.handle, 3, (I8**)argv)
+    if (id < 0) id = spawn((const I8*)second.handle, 3, (I8**)argv)
+    network = id > 0 ? id : 0
+    networkAt = uptime() + 5000
+    if (id < 0) {
+        link.detail = id
+        link.state = LINK_STOPPED
+    }
+}
+
+// It should run as long as the window: if it does not, it crashed.
+static U0 watchNetwork() {
+    I8 why[128]
+    long code = 0
+    if (network && processStatus((long)network, &code, why, sizeof(why)) != 0) {
+        print(String("cchan: the network side stopped: ") + (const I8*)why)
+        network = 0
+        networkAt = uptime() + 5000
+        link.detail = code
+        link.state = LINK_STOPPED
+    }
+    if (!network && uptime() >= networkAt) startNetwork()
+}
+
+static U0 takeMessages() {
+    if (!link.arrived) return
+    ChatPage page
+    ChatMessage m
+    U8 atEnd = scrollY >= maxScroll()
+    U32 before = bubbleCount
+    if (pageOpen(&page, link.page, link.pageLength)) {
+        if (page.left) unseen = !atEnd
+        while (pageNext(&page, &m)) addMessage(&m)
+        memcpy(link.cursor, page.cursor, sizeof(link.cursor))
+        if (page.left || bubbleCount != before) place(atEnd)
+    }
+    Link.barrier()
+    link.arrived = 0
+}
+
+// Hand over the first waiting message, or see what became of it.
+static U0 passMessages() {
+    if (link.sending == OUT_SENT || link.sending == OUT_REFUSED) {
+        U8 atEnd = scrollY >= maxScroll()
+        I32 i = firstWaiting()
+        U8 good = link.sending == OUT_SENT
+        if (i >= 0 && good && findMessage(link.outId) >= 0) {
+            removeBubble((U32)i)        // it already came back from the server
+        } else if (i >= 0) {
+            bubbles[i].state = good ? BUBBLE_DONE : BUBBLE_FAILED
+            bubbles[i].id = good ? link.outId : 0
+        }
+        outbox.removeAt(0)
+        link.sending = OUT_NONE
+        place(atEnd)
+    }
+    if (link.sending == OUT_NONE && outbox.size()) {
+        String next = outbox[0]
+        memcpy(link.out, next.handle, next.length)      // SEND_MAX at most: see key()
+        link.outLength = next.length
+        link.key[0] = 0
+        Link.barrier()
+        link.sending = OUT_WAITING
+        link.fresh = 1
+    }
+}
+
+static String noticeText(U8 state, I64 detail) {
+    if (state == LINK_OK) return ""
+    if (state == LINK_STARTING) return "Connecting..."
+    if (state == LINK_BUSY) return "C-chan is busy: your message goes out in a moment."
+    if (state == LINK_NO_TOKEN) return "No token yet. To talk to C-chan, put yours in the file " TOKEN_FILE " on the data disk. programs/cchan/README.md says how."
+    if (state == LINK_BAD_TOKEN) return "What is in " TOKEN_FILE " is not a token. It must hold only that: cc_chat_ and 43 more characters."
+    if (state == LINK_REFUSED) return "The server refused the token: it is wrong, or not valid any more. Put a new one in " TOKEN_FILE "."
+    if (state == LINK_LATER) return "Too many requests: waiting for as long as the server asked."
+    if (state == LINK_HTTP) return String("The server has a problem (HTTP ") + detail + "). Trying again..."
+    if (state == LINK_ANSWER) return "The server's answer makes no sense. Trying again..."
+    if (state == LINK_STOPPED) return String("The network side stopped (") + detail + "). Starting it again..."
+    if (detail == TLS_ERR_RANDOM) return "This computer has no safe random numbers (RDRAND), so no safe connection. QEMU has them with -cpu qemu64,+rdrand."
+    String why = tlsErrorText((long)detail)
+    if (detail <= TLS_ERR_CLOCK && detail >= TLS_ERR_DATE) return String("No safe connection, nothing was sent. ") + why
+    return String("Not connected. ") + why + " Trying again..."
+}
+
+static U0 updateNotice() {
+    U8 state = link.state
+    Link.barrier()
+    I64 detail = link.detail
+    if (state == noticeState && detail == noticeDetail) return
+    U8 atEnd = scrollY >= maxScroll()
+    noticeState = state
+    noticeDetail = detail
+    String text = noticeText(state, detail)
+    if (text.length) wrap(&notice, (const I8*)text.handle, text.length, WIN_W - 2 * MARGIN)
+    else clearBlock(&notice)
+    scrollTo(atEnd ? maxScroll() : scrollY)
+}
+
+// ---- drawing ----------------------------------------------------------------------
+
+static U0 fill(I32 x, I32 y, I32 w, I32 h, U32 color) {
+    I32 x1 = x + w > WIN_W ? WIN_W : x + w
+    I32 y1 = y + h > WIN_H ? WIN_H : y + h
+    if (x < 0) x = 0
+    if (y < 0) y = 0
+    for (; y < y1; y++) {
+        for (I32 xx = x; xx < x1; xx++) px[y * WIN_W + xx] = color
+    }
+}
+
+static U0 roundFill(I32 x, I32 y, I32 w, I32 h, U32 color) {
+    I32 radius = h < 2 * RADIUS ? h / 2 : RADIUS
+    fill(x, y + radius, w, h - 2 * radius, color)
+    for (I32 row = 0; row < radius; row++) {
+        I32 up = radius - row
+        I32 in = 0
+        while ((radius - in) * (radius - in) + up * up > radius * radius && in < radius) in++
+        fill(x + in, y + row, w - 2 * in, 1, color)
+        fill(x + in, y + h - 1 - row, w - 2 * in, 1, color)
+    }
+}
+
+static U0 text(I32 x, I32 y, const I8* s, U32 color, F32 scale) {
+    drawText(px, WIN_W, WIN_H, x, y, s, color, scale)
+}
+
+static U0 drawBlock(Block.It* b, I32 x, I32 y, U32 color) {
+    const I8* line = b->lines
+    for (U32 i = 0; i < b->count; i++, y += lineH) {
+        if (y > -lineH && y < WIN_H) text(x, y, line, color, SCALE)
+        while (*line) line++
+        line++
+    }
+}
+
+static U0 drawBubble(Bubble.It* b) {
+    I32 y = b->y - scrollY
+    I32 w = b->text.w + 2 * PAD_X
+    I32 noteW = widthOf("not sent", 8, SCALE_NOTE) + 2 * PAD_X
+    if (b->state == BUBBLE_FAILED && w < noteW) w = noteW
+    I32 x = b->mine ? WIN_W - SCROLL_W - MARGIN - w : MARGIN
+    U32 color = b->mine ? COLOR_MINE : COLOR_HERS
+    if (b->state == BUBBLE_WAITING) color = COLOR_WAITING
+    if (b->state == BUBBLE_FAILED) color = COLOR_FAILED
+    roundFill(x, y, w, b->h, color)
+    drawBlock(&b->text, x + PAD_X, y + PAD_Y, COLOR_TEXT)
+    if (b->state == BUBBLE_FAILED) text(x + PAD_X, y + b->h - PAD_Y - lineH + 3, "not sent", COLOR_FAINT, SCALE_NOTE)
+}
+
+// The part of the input around the cursor that fits.
+static U0 drawInput() {
+    I32 y = WIN_H - BAR_H
+    fill(0, y, WIN_W, BAR_H, COLOR_BAR)
+    roundFill(MARGIN - 4, y + 6, WIN_W - 2 * MARGIN + 8, BAR_H - 12, focused ? COLOR_LINE : COLOR_FAINT)
+    roundFill(MARGIN - 3, y + 7, WIN_W - 2 * MARGIN + 6, BAR_H - 14, 0xFFFFFF)
+
+    I32 room = WIN_W - 2 * MARGIN - 2 * PAD_X
+    I32 textY = y + (BAR_H - lineH) / 2
+    const I8* s = (const I8*)input.handle
+    I32 first = cursor
+    while (first > 0 && widthOf(s + first - 1, cursor - first + 1, SCALE) <= room) first--
+    I32 end = cursor
+    while (end < (I32)input.length && widthOf(s + first, end - first + 1, SCALE) <= room) end++
+    if (input.length == 0) text(MARGIN + PAD_X, textY, "Write to C-chan", COLOR_FAINT, SCALE)
+    // Clean: a color code can be typed too.
+    I8* shown = (I8*)malloc(4 * (U64)(end - first) + 1)
+    cleanText(s + first, end - first, shown)
+    text(MARGIN + PAD_X, textY, shown, COLOR_TEXT, SCALE)
+    free(shown)
+    if (blink) fill(MARGIN + PAD_X + widthOf(s + first, cursor - first, SCALE), textY + 1, 2, lineH - 2, COLOR_TEXT)
+}
+
+static U0 render() {
+    px = windowBuffer(win)
+    if (!px) return
+    I32 view = viewH()
+    fill(0, 0, WIN_W, view, COLOR_PAGE)
+    for (U32 i = 0; i < bubbleCount; i++) {
+        Bubble.It* b = &bubbles[i]
+        if (b->y + b->h > scrollY && b->y < scrollY + view) drawBubble(b)
+    }
+
+    if (maxScroll() > 0) {
+        I32 thumb = (I32)((I64)view * view / historyH)
+        if (thumb < 24) thumb = 24
+        I32 y = (I32)((I64)scrollY * (view - thumb) / maxScroll())
+        fill(WIN_W - SCROLL_W + 2, y, SCROLL_W - 4, thumb, COLOR_LINE)
+    }
+    if (unseen) {
+        const I8* more = "New messages below"
+        I32 w = widthOf(more, 18, SCALE_NOTE) + 2 * PAD_X
+        roundFill((WIN_W - w) / 2, view - 30, w, 24, COLOR_LINE)
+        text((WIN_W - w) / 2 + PAD_X, view - 26, more, 0xFFFFFF, SCALE_NOTE)
+    }
+
+    // The bars cover what sticks out of the history below.
+    if (notice.count) {
+        fill(0, view, WIN_W, WIN_H - BAR_H - view, COLOR_NOTICE)
+        drawBlock(&notice, MARGIN, view + PAD_Y, COLOR_TEXT)
+    }
+    drawInput()
+    swapWindow(win)
+    dirty = 0
+}
+
+// ---- input ------------------------------------------------------------------------
+
+static U0 submit() {
+    U32 from = 0
+    U32 to = input.length
+    while (from < to && input[from] == ' ') from++
+    while (to > from && input[to - 1] == ' ') to--
+    if (from == to || outbox.size() >= MAX_WAITING) return
+    String message = input.substring(from, to)
+    outbox.push(message)
+    I8* shown = (I8*)malloc(4 * (U64)message.length + 1)
+    U32 n = (U32)cleanText((const I8*)message.handle, message.length, shown)
+    addBubble(0, 1, BUBBLE_WAITING, shown, n)
+    free(shown)
+    place(1)
+    input = ""
+    cursor = 0
+}
+
+static U0 key(WindowEvent* e) {
+    U8 ctrl = (e->modifiers & MOD_CTRL) != 0
+    I32 page = viewH() - 2 * lineH
+    dirty = 1
+    if (e->key == KEY_ENTER || e->key == KEY_KEYPAD_ENTER) submit()
+    else if (e->key == KEY_UP) scrollTo(scrollY - 3 * lineH)
+    else if (e->key == KEY_DOWN) scrollTo(scrollY + 3 * lineH)
+    else if (e->key == KEY_PAGEUP) scrollTo(scrollY - page)
+    else if (e->key == KEY_PAGEDOWN) scrollTo(scrollY + page)
+    else if (e->key == KEY_LEFT && cursor > 0) cursor--
+    else if (e->key == KEY_RIGHT && cursor < (I32)input.length) cursor++
+    else if (e->key == KEY_HOME) cursor = 0
+    else if (e->key == KEY_END) cursor = (I32)input.length
+    else if (e->key == KEY_BACKSPACE && cursor > 0) input.removeAt(--cursor)
+    else if (e->key == KEY_DELETE) input.removeAt(cursor)
+    else if (!ctrl && e->symbol >= 32 && e->symbol <= 126 && input.length < SEND_MAX) input.insert(cursor++, (U8)e->symbol)
+}
+
+// ---- start and end -------------------------------------------------------------------
+
+// A message just written still goes out, and the network side ends by itself, for
+// a moment. After that the kernel stops it when we return.
+static U0 finish() {
+    destroyWindow(win)
+    U64 start = uptime()
+    while (network && outbox.size() && link.state == LINK_OK && uptime() - start < 5000) {
+        link.arrived = 0
+        passMessages()
+        sleep(10)
+    }
+    link.quit = 1
+    I8 why[128] = ""
+    long code = 0
+    start = uptime()
+    while (network && uptime() - start < 2000) {
+        if (processStatus((long)network, &code, why, sizeof(why)) != 0) network = 0
+        else sleep(10)
+    }
+    if (why[0]) print(String("cchan: network side: ") + (const I8*)why)
+
+    while (bubbleCount) removeBubble(bubbleCount - 1)
+    clearBlock(&notice)
+}
+
+// The Link of the window that started us, 0 if that is no address of one.
+static U64 linkAddress(const I8* text) {
+    U64 v = 0
+    if (text[0] != '0' || text[1] != 'x') return 0
+    for (I32 i = 2; i < 18; i++) {
+        I8 c = text[i]
+        if (c >= '0' && c <= '9') v = v * 16 + (c - '0')
+        else if (c >= 'a' && c <= 'f') v = v * 16 + (c - 'a' + 10)
+        else return 0
+    }
+    return text[18] == 0 && v % alignof(Link.It) == 0 ? v : 0
+}
+
+I32 main(I32 argc, I8** argv) {
+    if (argc == 3 && String(argv[1]) == "link") {
+        U64 shared = linkAddress(argv[2])
+        return shared ? Network.run((Link.It*)shared) : 1
+    }
+    if (argc > 1) link.port = (U32)atoi(argv[1])
+    if (argc > 2 && netResolve(argv[2], &link.address) < 0) {
+        print(String("cchan: no such address: ") + argv[2])
+        return 1
+    }
+    program = argv[0]
+
+    I32 charW = 0
+    textSize(SCALE, &charW, &lineH)
+    lineH += 2
+    win = createWindow("C-chan", 380, 90, WIN_W, WIN_H)
+    if (!win) return 1
+
+    while (1) {
+        WindowEvent e
+        while (pollEvent(win, &e)) {
+            if (e.type == EVENT_CLOSE) {
+                finish()
+                return 0
+            }
+            if (e.type == EVENT_KEY_DOWN) key(&e)
+            if (e.type == EVENT_WHEEL) scrollTo(scrollY + e.wheel * 3 * lineH)
+            if (e.type == EVENT_FOCUS_IN || e.type == EVENT_FOCUS_OUT) {
+                focused = e.type == EVENT_FOCUS_IN
+                dirty = 1
+            }
+        }
+        watchNetwork()
+        takeMessages()
+        passMessages()
+        updateNotice()
+
+        U8 phase = focused && (uptime() / 500) % 2 == 0
+        if (phase != blink) dirty = 1
+        blink = phase
+
+        if (dirty) render()
+        sleep(16)
+    }
+}

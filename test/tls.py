@@ -203,21 +203,24 @@ def clock_ahead(disk):
         run.expect("clock 60 days ahead, the one not valid yet", "tlstest", 0, "future")
 
 
+def flags(program):
+    """The flags of programs/<program>, to build it so that it also trusts this
+    run's authority: else every local server would be refused for that alone."""
+    with open(host.path.join(uhcos.ROOT, "programs", program, "flags")) as f:
+        found = [path for word in f.read().split()
+                 for path in (sorted(glob.glob(host.path.join(uhcos.ROOT, word))) if "*" in word else [word])]
+    return found + ['-DTLS_TEST_ANCHOR="%s"' % host.path.join(DIR, "anchor.h")]
+
+
 def test():
     if not shutil.which("openssl"):
         raise uhcos.BuildFailure("missing: openssl")
     certificates()
 
-    # The real program, and the same one that also trusts this run's authority:
-    # else every local server would be refused for that alone.
     disk = host.path.join(DIR, "tls.img")
     shutil.copyfile(uhcos.DISK, disk)
-    with open(host.path.join(uhcos.ROOT, "programs", "tlsget", "flags")) as f:
-        flags = [path for word in f.read().split()
-                 for path in (sorted(glob.glob(host.path.join(uhcos.ROOT, word))) if "*" in word else [word])]
-    flags.append('-DTLS_TEST_ANCHOR="%s"' % host.path.join(DIR, "anchor.h"))
-    uhcos.add_program(disk, "tlstest", ["programs/tlsget/main.uhc"] + flags)
-    uhcos.add_program(disk, "tlsapi", ["test/guest/tlsapi.c"] + flags)
+    uhcos.add_program(disk, "tlstest", ["programs/tlsget/main.uhc"] + flags("tlsget"))
+    uhcos.add_program(disk, "tlsapi", ["test/guest/tlsapi.c"] + flags("tlsget"))
     uhcos.add_program(disk, "badclock", ["test/guest/badclock.c"])
 
     # Each on its own machine, at the same time.
@@ -227,4 +230,5 @@ def test():
             done.result()
 
 
-uhcos.main(test)
+if __name__ == "__main__":
+    uhcos.main(test)
