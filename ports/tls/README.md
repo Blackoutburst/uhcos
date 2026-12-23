@@ -72,3 +72,25 @@ Only from RDRAND. Without it (Intel Atoms of the Eee PC, CPUs before about 2012)
 every connection is refused before anything is sent, with "Refused: no safe
 random numbers on this computer (no RDRAND)." The browser's `tls.c` uses timings
 (RDTSC, uptime) there, which can be guessed: too weak for a login token.
+
+## Where the certificate rules differ from a browser's
+
+Read in BearSSL's `x509_minimal.t0`. None of the looser ones lets in a server that
+has no certificate for the host from an authority of `anchors.h`.
+
+Looser:
+
+- What a certificate is for (extended key usage) is not looked at, unless marked
+  critical: then it is refused.
+- A CA certificate's name constraints are the same: ignored, or refused if critical.
+- The common name counts when there are no alternative names.
+- SHA-1 signatures are accepted. Let's Encrypt makes none.
+- No revocation, no certificate transparency. An authority's own dates and path
+  length are not checked.
+
+Stricter:
+
+- The server has to send its certificates in order, with none missing.
+- RSA-PSS and Ed25519 signatures, and keys of RSA under 2048 bits, are refused.
+- A certificate for an IP address does not count, only names.
+- TLS 1.2 only.
