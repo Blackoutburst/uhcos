@@ -201,7 +201,8 @@ static U0 removeBubble(U32 index) {
     bubbles[bubbleCount] = Bubble.It()
 }
 
-// New bubbles go before the ones still waiting to be sent.
+// New bubbles go before the ones still waiting to be sent, and before a message
+// of ours that was sent while older ones were still to come.
 static U0 addBubble(U64 id, U8 mine, U8 state, const I8* text, U32 length) {
     if (bubbleCount == MAX_BUBBLES) {
         // Never a waiting one: MAX_WAITING is far less.
@@ -209,7 +210,7 @@ static U0 addBubble(U64 id, U8 mine, U8 state, const I8* text, U32 length) {
         removeBubble(0)
     }
     U32 at = bubbleCount
-    while (state == BUBBLE_DONE && at > 0 && bubbles[at - 1].state == BUBBLE_WAITING) at--
+    while (state == BUBBLE_DONE && at > 0 && (bubbles[at - 1].state == BUBBLE_WAITING || bubbles[at - 1].id > id)) at--
     for (U32 i = bubbleCount; i > at; i--) bubbles[i] = bubbles[i - 1]
     bubbleCount++
     bubbles[at] = Bubble.It()
