@@ -31,7 +31,8 @@ server that does not know `GET .../messages?last=<n>` is too old: the window say
 so, and does not load the whole history instead. If the main chat is deleted
 while the window is open, the new one goes on below the old one. Characters the
 font does not have become a few letters (`:)`, `->`) or a question mark in a
-diamond.
+diamond. A link in C-chan's messages, `[text](https://...)`, shows only its text,
+in another color; it cannot be opened.
 
 ## Files
 
