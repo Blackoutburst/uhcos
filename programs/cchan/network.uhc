@@ -18,7 +18,7 @@
 #define KEY_LENGTH  36          // uhc- and 32 hexadecimal digits
 
 #define START_LAST  "100"       // open on this many messages, the most the server gives
-#define START_MAX   120         // more than that, even with new ones meanwhile, is a server too old
+#define START_MAX   120         // after more than that, see whether the server really knows "last"
 
 #define POLL_MS     4000
 #define TOKEN_MS    3000        // look for the token file again
@@ -102,6 +102,7 @@ namespace Network {
     static U8 busy = 0
     static U8 opening = 1               // until we have the newest message
     static U32 loaded = 0               // messages so far while opening
+    static U8 checking = 0              // the next read is only for that: see checked()
 
     static_assert(sizeof(request) > SEND_MAX + 3 * CURSOR_MAX + 1024, "request too small")
 
@@ -234,7 +235,6 @@ namespace Network {
     static U0 trouble(I64 r) {
         if (r == ERR_QUIT) return
         if (r < 0) head.retryAfter = 0
-        loaded = 0
         if (r == ERR_ANSWER) {
             say(LINK_ANSWER, 0)
             retry()
@@ -264,6 +264,7 @@ namespace Network {
         say(LINK_OLD, 0)
         link->cursor[0] = 0
         loaded = 0
+        checking = 0
         wait(REFUSED_MS)
         holdUntil = sendAt
     }
@@ -333,17 +334,35 @@ namespace Network {
         return 0
     }
 
+    // Many messages while opening: new ones, after a lost connection for example,
+    // or a server that ignores "last" and gives the whole history. Asked for the
+    // last message only, just the second one gives more than one.
+    static U0 checked(U32 count) {
+        if (count > 1) {
+            tooOld()
+            return
+        }
+        checking = 0
+        opening = 0
+        retryMs = RETRY_MS
+        pollAt = 0
+    }
+
     static U0 poll() {
         U8 first = link->cursor[0] == 0
-        startRequest(first ? "GET " CHAT_PATH "messages?last=" START_LAST : "GET " CHAT_PATH "messages?after=")
-        addCursor()
+        if (checking) {
+            startRequest("GET " CHAT_PATH "messages?last=1")
+        } else {
+            startRequest(first ? "GET " CHAT_PATH "messages?last=" START_LAST : "GET " CHAT_PATH "messages?after=")
+            addCursor()
+        }
         add(" HTTP/1.1\r\n")
         endHeaders()
 
         ChatPage page
         I64 r = exchange()
         if (r == 200 && !pageOpen(&page, answer + head.start, head.length)) r = ERR_ANSWER
-        if (r == 400 && first) {
+        if (r == 400 && (first || checking)) {
             tooOld()
             return
         }
@@ -351,14 +370,14 @@ namespace Network {
             trouble(r)
             return
         }
+        if (checking) {
+            checked(page.left)
+            return
+        }
         if (opening) {
-            // It may also ignore "last": then this goes on and on.
             loaded += page.left
-            if (page.more && loaded > START_MAX) {
-                tooOld()
-                return
-            }
             opening = page.more != 0
+            checking = opening && loaded > START_MAX
         }
         retryMs = RETRY_MS
         say(busy ? LINK_BUSY : LINK_OK, 0)

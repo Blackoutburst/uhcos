@@ -46,9 +46,17 @@
 #define COLOR_NOTICE  0xFFC9A3
 #define COLOR_LINE    0xE59A78
 
+#define ID_OLD      (1ULL << 63)    // of a conversation that is gone (the server's have 18 digits)
+
 #define BUBBLE_DONE    0
 #define BUBBLE_WAITING 1        // not sent yet
 #define BUBBLE_FAILED  2        // refused by the server
+
+// Where a bubble belongs (Bubble.order). What the server gives is in the right
+// order; a message written here is shown before we know its place in there.
+#define ORDER_FIXED    0        // read from the server, or refused
+#define ORDER_LAST     1        // not read yet: older ones may still arrive
+#define ORDER_UNSURE   2        // not read when a new conversation began: may be of either
 
 // A paragraph wrapped once and for all: lines one after the other, each
 // NUL-terminated.
@@ -65,6 +73,7 @@ namespace Bubble {
         U64 id = 0              // of the message, 0: not known yet
         U8 mine = 0
         U8 state = BUBBLE_DONE
+        U8 order = ORDER_FIXED
         Block.It text
         I32 y = 0               // in the history, not the window
         I32 h = 0
@@ -80,6 +89,9 @@ static I32 lineH = 0
 
 static Bubble.It bubbles[MAX_BUBBLES]
 static U32 bubbleCount = 0
+static U8 loading = 1               // the server has more messages for us now
+static U64 newest = 0               // id of the last message read
+static U64 newestBefore = 0         // the same, when the message in `link.out` went there
 static I32 historyH = 0
 static I32 scrollY = 0
 static U8 unseen = 0                // something arrived below what is shown
@@ -201,22 +213,22 @@ static U0 removeBubble(U32 index) {
     bubbles[bubbleCount] = Bubble.It()
 }
 
-// New bubbles go before the ones still waiting to be sent, and before a message
-// of ours that was sent while older ones were still to come.
+// New bubbles go before the ones written here that the server puts after them.
 static U0 addBubble(U64 id, U8 mine, U8 state, const I8* text, U32 length) {
     if (bubbleCount == MAX_BUBBLES) {
         // Never a waiting one: MAX_WAITING is far less.
         if (bubbleCount > 1) scrollY -= bubbles[1].y - bubbles[0].y
         removeBubble(0)
     }
-    U32 at = bubbleCount
-    while (state == BUBBLE_DONE && at > 0 && (bubbles[at - 1].state == BUBBLE_WAITING || bubbles[at - 1].id > id)) at--
+    U32 at = state == BUBBLE_WAITING ? bubbleCount : 0
+    while (at < bubbleCount && (bubbles[at].order != ORDER_LAST || (bubbles[at].id && bubbles[at].id < id))) at++
     for (U32 i = bubbleCount; i > at; i--) bubbles[i] = bubbles[i - 1]
     bubbleCount++
     bubbles[at] = Bubble.It()
     bubbles[at].id = id
     bubbles[at].mine = mine
     bubbles[at].state = state
+    bubbles[at].order = state == BUBBLE_WAITING ? ORDER_LAST : ORDER_FIXED
     wrap(&bubbles[at].text, text, length, BUBBLE_W)
 }
 
@@ -243,7 +255,13 @@ static U32 blankLine(const I8* s, U32 n, U32 at) {
 
 // C-chan sends several short messages as one, with blank lines between them.
 static U0 addMessage(ChatMessage* m) {
-    if (findMessage(m->id) >= 0) return
+    newest = m->id
+    I32 known = findMessage(m->id)
+    if (known >= 0 && bubbles[known].order != ORDER_UNSURE) {
+        bubbles[known].order = ORDER_FIXED      // if sent from here: it is in its place
+        return
+    }
+    if (known >= 0) removeBubble((U32)known)    // it belongs to the new conversation
     I8* text = (I8*)malloc(4 * m->length + 1)
     U32 n = (U32)cleanText(m->text, m->length, text)
     U32 at = 0
@@ -293,6 +311,24 @@ static U0 watchNetwork() {
     if (!network && uptime() >= networkAt) startNetwork()
 }
 
+// A cursor is <conversation>-<number>. The conversation changes when the main
+// chat was deleted: the server then gives the new one from its beginning.
+static U8 sameConversation(const I8* a, const I8* b) {
+    while (*a && *a == *b && *a != '-') a++, b++
+    return *a == *b
+}
+
+// Its ids may be those of messages we already show: forget which ones these are.
+static U0 newConversation() {
+    for (U32 i = 0; i < bubbleCount; i++) {
+        Bubble.It* b = &bubbles[i]
+        if (b->order == ORDER_FIXED && b->id) b->id |= ID_OLD
+        else if (b->state == BUBBLE_DONE) b->order = ORDER_UNSURE
+    }
+    newest = 0
+    newestBefore = 0
+}
+
 static U0 takeMessages() {
     if (!link.arrived) return
     ChatPage page
@@ -301,8 +337,11 @@ static U0 takeMessages() {
     if (pageOpen(&page, link.page, link.pageLength)) {
         U8 some = page.left > 0         // pageNext counts it down
         if (some) unseen = !atEnd
+        if (link.cursor[0] && !sameConversation(link.cursor, page.cursor)) newConversation()
         while (pageNext(&page, &m)) addMessage(&m)
         memcpy(link.cursor, page.cursor, sizeof(link.cursor))
+        loading = page.more != 0
+        for (U32 i = 0; i < bubbleCount && !loading; i++) if (bubbles[i].state == BUBBLE_FAILED) bubbles[i].order = ORDER_FIXED
         // Not only if there are more bubbles: at MAX_BUBBLES there never are.
         if (some) place(atEnd)
     }
@@ -316,11 +355,13 @@ static U0 passMessages() {
         U8 atEnd = scrollY >= maxScroll()
         I32 i = firstWaiting()
         U8 good = link.sending == OUT_SENT
-        if (i >= 0 && good && findMessage(link.outId) >= 0) {
+        // An id from before it was sent is of another conversation, see takeMessages.
+        if (i >= 0 && good && link.outId > newestBefore && findMessage(link.outId) >= 0) {
             removeBubble((U32)i)        // it already came back from the server
         } else if (i >= 0) {
             bubbles[i].state = good ? BUBBLE_DONE : BUBBLE_FAILED
             bubbles[i].id = good ? link.outId : 0
+            if (!good && !loading) bubbles[i].order = ORDER_FIXED
         }
         outbox.removeAt(0)
         link.sending = OUT_NONE
@@ -331,6 +372,7 @@ static U0 passMessages() {
         memcpy(link.out, next.handle, next.length)      // SEND_MAX at most: see key()
         link.outLength = next.length
         link.key[0] = 0
+        newestBefore = newest
         Link.barrier()
         link.sending = OUT_WAITING
         link.fresh = 1

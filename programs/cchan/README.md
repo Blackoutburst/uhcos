@@ -28,8 +28,10 @@ connection works: they then go out first.
 
 The window opens on the last 100 messages and keeps the last 400 bubbles. A
 server that does not know `GET .../messages?last=<n>` is too old: the window says
-so, and does not load the whole history instead. Characters the font does not have become
-a few letters (`:)`, `->`) or a question mark in a diamond.
+so, and does not load the whole history instead. If the main chat is deleted
+while the window is open, the new one goes on below the old one. Characters the
+font does not have become a few letters (`:)`, `->`) or a question mark in a
+diamond.
 
 ## Files
 
