@@ -245,7 +245,10 @@ class Machine:
                    "-rtc", "base=" + self.date,
                    "-cdrom", ISO, "-boot", "d",
                    "-device", "piix3-ide,id=ide",
-                   "-drive", "id=data,file=%s,format=raw,if=none" % disk,
+                   # cache=unsafe: the kernel flushes after each write and gives up
+                   # after about a second (ATA.TIMEOUT), which a busy host's fsync
+                   # can take: the write then fails. This disk is thrown away.
+                   "-drive", "id=data,file=%s,format=raw,if=none,cache=unsafe" % disk,
                    "-device", "ide-hd,drive=data,bus=ide.0",
                    "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
                    "-vga", "none", "-device", "VGA,edid=on,xres=1280,yres=800",
@@ -378,22 +381,29 @@ class Machine:
 
     # -- programs
 
-    def _prompt(self):
-        # The terminal is in front, focused, and waits for a command: the
-        # prompt is hidden while a program runs. "UHC" in it is red.
+    def _terminal(self):
+        """The terminal in front, with the focus: "" if there is none, "busy"
+        while a program runs in it (no prompt), "new" if nothing was typed in
+        it yet, else "ready"."""
         x, y, w, h = TERM
         screen = self.screen()
-        return (screen.share(FOCUSED, (x - 5, y, 5, h)) > 0.9
-                and screen.share((0, 0, 0), (x, y, w, h)) > 0.7
-                and screen.share((255, 0, 0), (x, y + h - 30, 60, 30)) > 0.005)
+        if (screen.share(FOCUSED, (x - 5, y, 5, h)) < 0.9
+                or screen.share((0, 0, 0), (x, y, w, h)) < 0.7):
+            return ""
+        if screen.share((255, 0, 0), (x, y + h - 30, 60, 30)) < 0.005:      # its red "UHC"
+            return "busy"
+        # Commands and what they print stay above the prompt.
+        return "new" if screen.share((0, 0, 0), (x, y + h - 70, 300, 40)) == 1 else "ready"
 
     def start(self, command):
         """Type `command` in a terminal: the one in front, else a new one.
         Returns the program, for finish(). It runs under test/guest/run.c."""
         self.check()
-        if not self._prompt():
+        if self._terminal() not in ("new", "ready"):
             self.keys("ctrl", "shift", "t")
-            self.wait("terminal", self._prompt)
+            # Not just any prompt: the old terminal's may come back meanwhile,
+            # and get the first keys before the new window takes the focus.
+            self.wait("terminal", lambda: self._terminal() == "new")
         log("%5.1f s  typing: %s" % (time.monotonic() - self.started, command))
         self.programs += 1
         self.type("run %d %s\n" % (self.programs, command))
@@ -412,6 +422,8 @@ class Machine:
             return found.returncode == 0 and len(ended) == 3
 
         self.wait("end of program %d" % program, report, timeout)
+        # The file comes a moment before the prompt.
+        self.wait("prompt", lambda: self._terminal() != "busy")
         if ended[1] and not ended[1].startswith("reclaimed "):      # leaked memory is no crash
             raise ProgramCrash("program %d: %s" % (program, ended[1]))
         return int(ended[0])
