@@ -1,0 +1,55 @@
+// Ask a web server for its front page over TLS, and show the first line of
+// the answer: the smallest example of ports/tls.
+//
+//   tlsget <host> [port] [address]
+//
+// address: connect there instead of asking the DNS. The server still has to
+// prove that it is <host>. The exit code is the error without its minus sign.
+
+#include <tls.h>
+
+#define C_RED    "c[255000000;"
+#define C_ORANGE "c[255165000;"
+#define C_GREEN  "c[000200000;"
+
+static I32 fail(long error) {
+    print(String(C_RED "tlsget: " C_ORANGE) + tlsErrorText(error) + " (" + (I64)error + ", " + tlsDetail() + ")")
+    return (I32)-error
+}
+
+I32 main(I32 argc, I8** argv) {
+    if (argc < 2) {
+        print(C_RED "tlsget: " C_ORANGE "missing argument <host>")
+        return 1
+    }
+    const I8* host = argv[1]
+    U32 port = argc > 2 ? (U32)atoi(argv[2]) : 443
+
+    U32 address = 0
+    I32 r = netResolve(argc > 3 ? argv[3] : host, &address)
+    if (r < 0) return fail(r)
+
+    long tls = tlsConnect(address, port, host)
+    if (tls < 0) return fail(tls)
+    print(String(C_GREEN "verified: ") + host)
+
+    String request = String("GET / HTTP/1.0\r\nHost: ") + host + "\r\nConnection: close\r\n\r\n"
+    long n = tlsSend(tls, request.handle, request.length)
+    if (n < 0) return fail(n)
+
+    I8 answer[256]
+    U64 length = 0
+    while (length < sizeof(answer) - 1) {
+        n = tlsRecv(tls, answer + length, sizeof(answer) - 1 - length, 10000)
+        if (n < 0) return fail(n)
+        if (n == 0) break
+        length += n
+    }
+    tlsClose(tls)
+
+    U64 end = 0
+    while (end < length && answer[end] != '\r' && answer[end] != '\n') end++
+    answer[end] = 0
+    print((const I8*)answer)
+    return 0
+}
