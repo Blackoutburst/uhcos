@@ -211,6 +211,7 @@ class Machine:
         self.cpu = "qemu64,-apic" + (",+rdrand" if rdrand else ",-rdrand")
         self.date = date or "utc"
         self.programs = 0
+        self.reason = ""
         self.process = None
         self.connection = None
 
@@ -379,6 +380,30 @@ class Machine:
                 raise ValueError("no key for %r" % c)
             self.keys(*KEYS[c])
 
+    # -- mouse
+
+    def _mouse(self, *events):
+        self.qmp("input-send-event", events=list(events))
+        time.sleep(0.02)
+
+    def click(self, x, y):
+        """Click the left button at (x, y) of the screen."""
+        def move(dx, dy):       # one packet of the mouse holds little
+            while dx or dy:
+                step = [max(-100, min(100, d)) for d in (dx, dy)]
+                self._mouse(*({"type": "rel", "data": {"axis": a, "value": v}} for a, v in zip("xy", step)))
+                dx, dy = dx - step[0], dy - step[1]
+        move(-1300, -900)       # it only knows distances: from the corner
+        move(x, y)
+        for down in (True, False):
+            self._mouse({"type": "btn", "data": {"button": "left", "down": down}})
+
+    def wheel(self, steps):
+        """Turn the wheel where the mouse is, + = down."""
+        for _ in range(abs(steps)):
+            for down in (True, False):
+                self._mouse({"type": "btn", "data": {"button": "wheel-down" if steps > 0 else "wheel-up", "down": down}})
+
     # -- programs
 
     def _terminal(self):
@@ -411,7 +436,8 @@ class Machine:
 
     def finish(self, program, timeout=30):
         """Wait for a program of start() to end and return its exit code. Raises
-        ProgramCrash if the kernel had to stop it, or could not start it."""
+        ProgramCrash if the kernel had to stop it, or could not start it.
+        `reason` is then what the kernel said: "" if no memory leaked either."""
         ended = []
 
         def report():
@@ -424,6 +450,7 @@ class Machine:
         self.wait("end of program %d" % program, report, timeout)
         # The file comes a moment before the prompt.
         self.wait("prompt", lambda: self._terminal() != "busy")
+        self.reason = ended[1]
         if ended[1] and not ended[1].startswith("reclaimed "):      # leaked memory is no crash
             raise ProgramCrash("program %d: %s" % (program, ended[1]))
         return int(ended[0])
