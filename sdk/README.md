@@ -16,6 +16,8 @@ unholy-sdk/bin/unholy-cc -o hello.elf hello.c
 unholy-sdk/bin/unholy-cc -o app.elf main.cpp util.cpp
 unholy-sdk/bin/unholy-cc -o tool.elf main.uhc other.uhc
 CC=x86_64-elf-gcc LD=x86_64-elf-ld unholy-sdk/bin/unholy-cc -o hello.elf hello.c
+unholy-sdk/bin/unholy-cc -c lib.c -o lib.o                 # compile only
+unholy-sdk/bin/unholy-cc -o app.elf main.c lib.o           # link objects in
 ```
 
 Copy the result to `/bin/<name>.elf` on the OS data disk (FAT32, name at most
@@ -55,6 +57,18 @@ int main(int argc, char** argv) {
   Examples: `programs/ps`, `programs/kill`.
 - Files (v9): `fileSize`, `readFile` (any part of a file), `writeFile` (replaces
   the whole file), `removeFile`. Example: `ports/doom`.
+- Network (v10): `netResolve` (DNS), `netConnect` / `netSend` / `netRecv` /
+  `netClose` (TCP, outgoing connections only; no TLS). Addresses are in host
+  order. `netRecv` with a timeout of 0 never waits. Needs an e1000 network
+  card (`make run` adds one). Example: `programs/browser`.
+- Text (v12): `drawText` draws UTF-8 with the kernel's TrueType font (Open
+  Sans), anti-aliased and not fixed-width. `textWidth(text, length, scale)`
+  gives the pixels a piece of text takes: use it to place cursors and wrap
+  lines (`textSize` still gives the line height). Example: `programs/browser`.
+- Images (v11): `imageDecode` turns a PNG, JPEG, GIF, BMP... file in memory
+  into pixels (the kernel's stb_image). Example: `programs/browser`.
+- TLS: not in the kernel. `ports/bearssl` builds BearSSL for programs to
+  link with; `programs/browser/tls.c` shows how (certificates not checked).
 - Programs run as tasks, preempted every 10 ms: a busy loop does not freeze the
   OS. Start one in the background with `prog args &`; `ps` lists tasks, `kill <id>`
   or Ctrl+C (foreground) stops one.

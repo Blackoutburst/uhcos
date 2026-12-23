@@ -14,3 +14,6 @@
 /dist
 /ports/doom/src
 /ports/doom/doom1.wad
+/ports/bearssl/src
+/ports/bearssl/obj
+/ports/bearssl/obj.tmp

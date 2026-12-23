@@ -2,6 +2,7 @@
 # Build a program for UnholyC OS.
 #
 #   unholy-cc -o hello.elf hello.c [more.c more.cpp more.uhc ...] [-DFOO -O1 ...]
+#   unholy-cc -o app.elf main.c lib/*.o   objects built before with -c are linked in
 #   unholy-cc -c file.c -o file.o        compile only
 #
 # Output: a static position-independent x86-64 ELF (ET_DYN). The kernel
@@ -36,6 +37,7 @@ OUT=""
 COMPILE_ONLY=0
 SRCS=""
 UHCS=""
+EXTRA_OBJS=""
 FLAGS=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -43,6 +45,7 @@ while [ $# -gt 0 ]; do
         -c) COMPILE_ONLY=1; shift ;;
         *.c|*.cc|*.cpp) SRCS="$SRCS $1"; shift ;;
         *.uhc) UHCS="$UHCS $1"; shift ;;
+        *.o) EXTRA_OBJS="$EXTRA_OBJS $1"; shift ;;
         *) FLAGS="$FLAGS $1"; shift ;;
     esac
 done
@@ -129,4 +132,4 @@ done
 # .init_array / .fini_array are always kept.
 "$LD" -pie --no-dynamic-linker -e _start --gc-sections \
     -z max-page-size=0x1000 -z norelro \
-    -o "$OUT" "$SDK/lib/crt0.o" $OBJS "$SDK/lib/string.o" "$SDK/lib/cxxrt.o"
+    -o "$OUT" "$SDK/lib/crt0.o" $OBJS $EXTRA_OBJS "$SDK/lib/string.o" "$SDK/lib/cxxrt.o"

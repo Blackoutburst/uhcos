@@ -1,6 +1,6 @@
 #define TERM_W      720
 #define TERM_H      400
-#define TERM_SCALE  0.5f
+#define TERM_SCALE  0.3f
 #define TERM_LINES  200
 #define TERM_MARGIN 4
 
@@ -54,9 +54,6 @@ static String prompt() {
     return String(C_RED "UHC" C_GRAY "@" C_ORANGE) + cwd + C_R " %"
 }
 
-static I32 promptChars() {
-    return (I32)cwd.length + 7
-}
 
 // The kernel holds the current directory (programs started from here inherit
 // it, relative paths follow it); `cwd` is a copy for the prompt.
@@ -219,7 +216,9 @@ static U0 render() {
         String text = prompt() + " " + input
         drawText(px, TERM_W, TERM_H, TERM_MARGIN, promptY, (const I8*)text.handle, 0xFFFFFF, TERM_SCALE)
         if (focused && (uptime() / 500) % 2 == 0) {
-            fill(TERM_MARGIN + (promptChars() + cursor) * charW, promptY, 2, charH, 0xFFFFFF)
+            // The text is not fixed-width: measure what is left of the cursor.
+            String left = prompt() + " " + input.substring(0, cursor)
+            fill(TERM_MARGIN + textWidth((const I8*)left.handle, left.length, TERM_SCALE), promptY, 2, charH, 0xFFFFFF)
         }
     }
 

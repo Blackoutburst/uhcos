@@ -1,0 +1,57 @@
+// Limine maps RAM at the HHDM offset, but not device memory (PCI BARs):
+// drivers add those pages to its page tables here, at the same offset.
+
+#define PAGE_PRESENT  0x01
+#define PAGE_WRITE    0x02
+#define PAGE_NO_CACHE 0x10
+#define PAGE_HUGE     0x80
+#define PAGE_ADDRESS  0x000FFFFFFFFFF000
+
+namespace Paging {
+    static U64 hhdm = 0
+
+    U0 __init(U64 offset) {
+        hhdm = offset
+    }
+
+    // The heap is RAM seen through the HHDM.
+    U64 physical(const U0* heapPointer) {
+        return (U64)heapPointer - hhdm
+    }
+
+    // The table `entry` points to, created empty if there is none yet.
+    // nullptr if the entry is a huge page (already mapped).
+    static U64* __table(U64* entry) {
+        if (*entry & PAGE_PRESENT) {
+            if (*entry & PAGE_HUGE) return nullptr
+            return (U64*)((*entry & PAGE_ADDRESS) + hhdm)
+        }
+        // Never freed: it is part of the page tables from now on.
+        U64 page = ((U64)malloc(8192) + 4095) & ~(U64)4095
+        memset((U0*)page, 0, 4096)
+        *entry = (page - hhdm) | PAGE_PRESENT | PAGE_WRITE
+        return (U64*)page
+    }
+
+    // Make `size` bytes of device memory at `phys` usable. Returns where.
+    U8* mapDevice(U64 phys, U64 size) {
+        U64 cr3
+        asm volatile ("mov %%cr3, %0" : "=r"(cr3))
+        U64* pml4 = (U64*)((cr3 & PAGE_ADDRESS) + hhdm)
+
+        U64 first = phys & ~(U64)4095
+        U64 last = (phys + size + 4095) & ~(U64)4095
+        for (U64 p = first; p < last; p += 4096) {
+            U64 v = p + hhdm
+            U64* pdpt = __table(&pml4[(v >> 39) & 511])
+            if (!pdpt) continue
+            U64* pd = __table(&pdpt[(v >> 30) & 511])
+            if (!pd) continue
+            U64* pt = __table(&pd[(v >> 21) & 511])
+            if (!pt) continue
+            pt[(v >> 12) & 511] = p | PAGE_PRESENT | PAGE_WRITE | PAGE_NO_CACHE
+            asm volatile ("invlpg (%0)" : : "r"(v) : "memory")
+        }
+        return (U8*)(phys + hhdm)
+    }
+}

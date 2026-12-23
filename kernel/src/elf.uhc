@@ -231,6 +231,15 @@ namespace ELF {
         if (charHeight) *charHeight = (int)Graphics.Font.textHeight("", scale)
     }
 
+    // v12: text is not fixed-width any more, programs measure it.
+    static int __apiTextWidth(const char* text, unsigned long length, float scale) {
+        if (length > 0xFFFFFFFF) length = 0xFFFFFFFF
+        __apiEnter()
+        int w = Graphics.textWidthOf((const I8*)text, (U32)length, scale)
+        __apiLeave()
+        return w
+    }
+
     // ---- v6: directories ----------------------------------------------
 
     // 1 = got one, 0 = past the last one, < 0 = error.
@@ -355,6 +364,62 @@ namespace ELF {
         }
         __apiLeave()
         return r
+    }
+
+    // ---- v10: network -------------------------------------------------
+
+    static int __apiNetResolve(const char* host, unsigned int* address) {
+        __apiEnter()
+        int r = Net.resolve((const I8*)host, address)
+        __apiLeave()
+        return r
+    }
+
+    static long __apiNetConnect(unsigned int address, unsigned int port) {
+        __apiEnter()
+        long r = Net.connect(address, (U16)port)
+        __apiLeave()
+        return r
+    }
+
+    static long __apiNetSend(long socket, const U0* buf, unsigned long size) {
+        __apiEnter()
+        long r = Net.send((U64)socket, (const U8*)buf, size)
+        __apiLeave()
+        return r
+    }
+
+    static long __apiNetRecv(long socket, U0* buf, unsigned long max, unsigned long timeoutMs) {
+        __apiEnter()
+        long r = Net.recv((U64)socket, (U8*)buf, max, timeoutMs)
+        __apiLeave()
+        return r
+    }
+
+    static U0 __apiNetClose(long socket) {
+        __apiEnter()
+        Net.close((U64)socket)
+        __apiLeave()
+    }
+
+    // ---- v11: images --------------------------------------------------
+
+    static unsigned int* __apiImageDecode(const U0* data, unsigned long size, int* width, int* height) {
+        if (size > 0xFFFFFFFF) return nullptr
+        __apiEnter()
+        U32* pixels = nullptr
+        Image.It* img = Image.load((const U8*)data, (U32)size)
+        if (img) {
+            // A copy tagged as the program's, so it is freed with it.
+            U64 bytes = (U64)img->width * img->height * sizeof(U32)
+            pixels = (U32*)Heap.mallocOwned(bytes, Scheduler.__current()->id)
+            memcpy(pixels, img->pixels, bytes)
+            *width = img->width
+            *height = img->height
+            Image.free(img)
+        }
+        __apiLeave()
+        return pixels
     }
 
     static U0* __apiMalloc(unsigned long size) {
@@ -601,6 +666,13 @@ namespace ELF {
         p->api.readFile = __apiReadFile
         p->api.writeFile = __apiWriteFile
         p->api.removeFile = __apiRemoveFile
+        p->api.netResolve = __apiNetResolve
+        p->api.netConnect = __apiNetConnect
+        p->api.netSend = __apiNetSend
+        p->api.netRecv = __apiNetRecv
+        p->api.netClose = __apiNetClose
+        p->api.imageDecode = __apiImageDecode
+        p->api.textWidth = __apiTextWidth
 
         // Name the task after the file.
         U32 s = 0
@@ -726,6 +798,7 @@ namespace ELF {
         U32 id = t->id
         Console* console = t->console
         __orphanChildren(t)
+        Net.__taskCleanup(t)
         I64 code = Scheduler.reap(t)
         Consoles.release(console)
 

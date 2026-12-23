@@ -1,0 +1,76 @@
+// PCI configuration space, through ports 0xCF8 / 0xCFC.
+
+#define PCI_COMMAND      0x04
+#define PCI_BAR0         0x10
+#define PCI_CMD_MEMORY   0x02
+#define PCI_CMD_MASTER   0x04
+
+namespace PCI {
+    namespace Device {
+        self {
+            U8 bus = 0
+            U8 slot = 0
+            U8 function = 0
+            U16 vendor = 0
+            U16 device = 0
+        }
+    }
+
+    static U32 __address(U8 bus, U8 slot, U8 function, U8 offset) {
+        return 0x80000000 | ((U32)bus << 16) | ((U32)slot << 11) | ((U32)function << 8) | (offset & 0xFC)
+    }
+
+    U32 read32(Device.It* d, U8 offset) {
+        IrqGuard g
+        IOPort.out32(0xCF8, __address(d->bus, d->slot, d->function, offset))
+        return IOPort.in32(0xCFC)
+    }
+
+    U0 write32(Device.It* d, U8 offset, U32 value) {
+        IrqGuard g
+        IOPort.out32(0xCF8, __address(d->bus, d->slot, d->function, offset))
+        IOPort.out32(0xCFC, value)
+    }
+
+    // First device with this vendor and one of `devices` (0 ends the list).
+    // Returns 1 if found.
+    U8 find(U16 vendor, const U16* devices, Device.It* out) {
+        for (U32 bus = 0; bus < 256; bus++) {
+            for (U32 slot = 0; slot < 32; slot++) {
+                for (U32 function = 0; function < 8; function++) {
+                    Device.It d
+                    d.bus = bus
+                    d.slot = slot
+                    d.function = function
+                    U32 id = read32(&d, 0)
+                    if ((id & 0xFFFF) == 0xFFFF) {
+                        if (function == 0) break    // no device in this slot
+                        continue
+                    }
+                    d.vendor = id & 0xFFFF
+                    d.device = id >> 16
+                    if (d.vendor == vendor) {
+                        for (U32 i = 0; devices[i]; i++) {
+                            if (devices[i] == d.device) {
+                                *out = d
+                                return 1
+                            }
+                        }
+                    }
+                    // Functions 1..7 only exist on multi-function devices.
+                    if (function == 0 && !((read32(&d, 0x0C) >> 16) & 0x80)) break
+                }
+            }
+        }
+        return 0
+    }
+
+    // Physical address of a memory BAR (0 if it is an I/O BAR).
+    U64 memoryBar(Device.It* d, U8 index) {
+        U32 lo = read32(d, PCI_BAR0 + index * 4)
+        if (lo & 1) return 0
+        U64 address = lo & ~(U32)0xF
+        if (((lo >> 1) & 3) == 2) address |= (U64)read32(d, PCI_BAR0 + index * 4 + 4) << 32
+        return address
+    }
+}

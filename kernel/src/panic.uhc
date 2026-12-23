@@ -37,6 +37,7 @@ namespace Panic {
     static U0 __clear() {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
+        Graphics.__resetClip()      // the window server may have been mid-frame
         Graphics.quad(0, 0, fbs[0], fbs[1], {0})
     }
 

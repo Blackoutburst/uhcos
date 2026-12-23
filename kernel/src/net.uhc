@@ -1,0 +1,891 @@
+// Network stack: Ethernet, ARP, IPv4, UDP (DHCP and DNS clients) and TCP
+// (outgoing connections only), on top of the e1000 driver.
+//
+// One kernel task ("network") polls the card every millisecond, answers
+// what arrives and retransmits what was not acknowledged. Everything else
+// (resolve, connect, send, recv, close) is called from other tasks and only
+// talks to that task through the state below, under `lock`.
+//
+// Kept simple:
+//   - the address comes from DHCP once at boot (the lease is never renewed)
+//   - TCP sends one segment at a time and waits for its acknowledgement,
+//     and only accepts data in order (the peer retransmits the rest)
+//   - no IP fragments, no ICMP, no IPv6
+//
+// Addresses are U32 in host order: 10.0.2.15 is 0x0A00020F.
+
+#define __UNHOLY_KERNEL__
+#include <unholy.h>     // UNHOLY_ERR_NET_*
+
+#define NET_MAX_SOCKETS  16
+#define NET_ARP_SIZE     16
+#define NET_MSS          1460
+#define NET_RX_SIZE      65535      // per socket; also the largest TCP window
+#define NET_RTO_MS       300        // first retransmission, doubled each time
+#define NET_RETRIES      6
+#define NET_CONNECT_MS   8000
+#define NET_LINGER_MS    5000
+
+#define NET_TCP_FIN  0x01
+#define NET_TCP_SYN  0x02
+#define NET_TCP_RST  0x04
+#define NET_TCP_PSH  0x08
+#define NET_TCP_ACK  0x10
+
+#define NET_CONNECTING 1    // SYN sent
+#define NET_OPEN       2
+#define NET_FAILED     3    // reset by the peer, or it stopped answering
+
+namespace Net {
+    namespace Socket {
+        self {
+            U64 id = 0
+            Task.It* owner = nullptr    // nullptr once closed: finishing on its own
+            U8 state = 0
+            I32 error = 0               // why it is NET_FAILED
+            U32 remoteIp = 0
+            U16 remotePort = 0
+            U16 localPort = 0
+            U32 sndNxt = 0              // next sequence number to send
+            U32 rcvNxt = 0              // next one expected from the peer
+            U8 peerClosed = 0           // got its FIN: no more data will come
+            U8 finWanted = 0            // send ours once `pending` is acknowledged
+            U8 finSent = 0
+            U64 closedAt = 0
+
+            U8* rx = nullptr            // ring of NET_RX_SIZE bytes
+            U32 rxHead = 0
+            U32 rxCount = 0
+
+            // The segment waiting for its acknowledgement.
+            U8* pending = nullptr       // NET_MSS bytes
+            U32 pendingLength = 0
+            U8 pendingFlags = 0
+            U32 pendingSeq = 0
+            U8 pendingActive = 0
+            U64 pendingSentAt = 0
+            U32 pendingRto = 0
+            U32 pendingTries = 0
+        }
+    }
+
+    static Mutex lock
+    static Mutex dnsLock            // one lookup at a time
+
+    static U8 card = 0              // 0 = starting, 1 = there is none, 2 = running
+    static U8 up = 0                // has an address
+    static U8 mac[6] = { 0 }
+    static U32 ip = 0
+    static U32 mask = 0
+    static U32 gateway = 0
+    static U32 dns = 0
+
+    static const U8 BROADCAST[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }
+    static const U8 NOBODY[6] = { 0 }
+
+    static U8 frame[E1000_BUFFER]   // the frame being received
+    static U8 out[1600]             // the frame being sent
+    static U8 seg[1600]             // its UDP / TCP part
+    static U8 msg[600]              // its DHCP / DNS part
+
+    static U32 arpIp[NET_ARP_SIZE] = { 0 }
+    static U8 arpMac[NET_ARP_SIZE * 6] = { 0 }
+    static U32 arpNext = 0
+
+    static U16 ipId = 0
+    static U16 nextPort = 0
+    static U64 nextSocketId = 1
+    static Socket.It* sockets[NET_MAX_SOCKETS] = { nullptr }
+
+    static U8 dhcpState = 0         // 0 = looking for a server, 1 = asked for an address
+    static U32 dhcpXid = 0
+    static U32 dhcpOffer = 0
+    static U32 dhcpServer = 0
+    static U64 dhcpNextSend = 0
+
+    static U8 dnsState = 0          // 0 = idle, 1 = waiting, 2 = answered, 3 = no such name
+    static U16 dnsId = 0
+    static U16 dnsPort = 0
+    static U32 dnsAnswer = 0
+
+    // ---- bytes ----------------------------------------------------------
+
+    static U16 __get16(const U8* p) { return ((U16)p[0] << 8) | p[1] }
+    static U32 __get32(const U8* p) { return ((U32)p[0] << 24) | ((U32)p[1] << 16) | ((U32)p[2] << 8) | p[3] }
+
+    static U0 __put16(U8* p, U16 v) {
+        p[0] = v >> 8
+        p[1] = v & 0xFF
+    }
+
+    static U0 __put32(U8* p, U32 v) {
+        p[0] = v >> 24
+        p[1] = (v >> 16) & 0xFF
+        p[2] = (v >> 8) & 0xFF
+        p[3] = v & 0xFF
+    }
+
+    // Internet checksum: add 16-bit words to `sum`, then __fold.
+    static U32 __sum(const U8* p, U32 length, U32 sum) {
+        U32 i = 0
+        for (; i + 1 < length; i += 2) sum += ((U32)p[i] << 8) | p[i + 1]
+        if (i < length) sum += (U32)p[i] << 8
+        return sum
+    }
+
+    static U16 __fold(U32 sum) {
+        while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16)
+        return (U16)~sum
+    }
+
+    // What TCP checksums on top of its own segment.
+    static U32 __pseudoSum(U32 src, U32 dst, U32 length) {
+        return (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + 6 + length
+    }
+
+    static U16 __port() {
+        if (nextPort < 49152) nextPort = 49152 + (U16)(Clock.__rdtsc() % 16000)
+        return nextPort++
+    }
+
+    String format(U32 address) {
+        return String("") + (address >> 24) + "." + ((address >> 16) & 0xFF) + "." + ((address >> 8) & 0xFF) + "." + (address & 0xFF)
+    }
+
+    // ---- Ethernet, ARP --------------------------------------------------
+
+    // Send out[], whose payload (at out + 14) is already there.
+    static U8 __sendFrame(const U8* to, U16 type, U32 length) {
+        memcpy(out, to, 6)
+        memcpy(out + 6, mac, 6)
+        __put16(out + 12, type)
+        return E1000.send(out, 14 + length)
+    }
+
+    static const U8* __arpFind(U32 address) {
+        for (U32 i = 0; i < NET_ARP_SIZE; i++) {
+            if (arpIp[i] == address) return arpMac + i * 6
+        }
+        return nullptr
+    }
+
+    static U0 __arpLearn(U32 address, const U8* who) {
+        U32 slot = NET_ARP_SIZE
+        for (U32 i = 0; i < NET_ARP_SIZE; i++) {
+            if (arpIp[i] == address) slot = i
+        }
+        if (slot == NET_ARP_SIZE) {
+            slot = arpNext
+            arpNext = (arpNext + 1) % NET_ARP_SIZE
+        }
+        arpIp[slot] = address
+        memcpy(arpMac + slot * 6, who, 6)
+    }
+
+    // op 1 = "who has `address`?" (to everyone), 2 = "I do" (to `who`).
+    static U0 __arpSend(U16 op, const U8* who, U32 address) {
+        U8* p = out + 14
+        __put16(p, 1)               // Ethernet
+        __put16(p + 2, 0x0800)      // IPv4
+        p[4] = 6
+        p[5] = 4
+        __put16(p + 6, op)
+        memcpy(p + 8, mac, 6)
+        __put32(p + 14, ip)
+        memcpy(p + 18, who, 6)
+        __put32(p + 24, address)
+        __sendFrame(op == 1 ? BROADCAST : who, 0x0806, 28)
+    }
+
+    static U0 __arpInput(const U8* p, U32 length) {
+        if (length < 28 || __get16(p) != 1 || __get16(p + 2) != 0x0800) return
+        U32 sender = __get32(p + 14)
+        U32 target = __get32(p + 24)
+        if (sender) __arpLearn(sender, p + 8)
+        if (__get16(p + 6) == 1 && up && target == ip) __arpSend(2, p + 8, sender)
+    }
+
+    // ---- IPv4, UDP ------------------------------------------------------
+
+    // Returns 0 if it was not sent: the address of the next machine on the
+    // way is not known yet (it was just asked for: send again later).
+    static U8 __sendIp(U32 to, U8 protocol, const U8* payload, U32 length) {
+        const U8* next = BROADCAST
+        if (to != 0xFFFFFFFF) {
+            U32 hop = ((to ^ ip) & mask) == 0 ? to : gateway
+            next = __arpFind(hop)
+            if (!next) {
+                __arpSend(1, NOBODY, hop)
+                return 0
+            }
+        }
+        U8* h = out + 14
+        h[0] = 0x45
+        h[1] = 0
+        __put16(h + 2, 20 + length)
+        __put16(h + 4, ipId++)
+        __put16(h + 6, 0x4000)      // don't fragment
+        h[8] = 64
+        h[9] = protocol
+        __put16(h + 10, 0)
+        __put32(h + 12, ip)
+        __put32(h + 16, to)
+        __put16(h + 10, __fold(__sum(h, 20, 0)))
+        memcpy(h + 20, payload, length)
+        return __sendFrame(next, 0x0800, 20 + length)
+    }
+
+    static U8 __sendUdp(U32 to, U16 from, U16 port, const U8* data, U32 length) {
+        __put16(seg, from)
+        __put16(seg + 2, port)
+        __put16(seg + 4, 8 + length)
+        __put16(seg + 6, 0)         // no checksum
+        memcpy(seg + 8, data, length)
+        return __sendIp(to, 17, seg, 8 + length)
+    }
+
+    // ---- DHCP -----------------------------------------------------------
+
+    // type 1 = discover (who gives addresses?), 3 = request (the one offered).
+    static U0 __dhcpSend(U8 type) {
+        memset(msg, 0, 300)
+        msg[0] = 1
+        msg[1] = 1
+        msg[2] = 6
+        __put32(msg + 4, dhcpXid)
+        __put16(msg + 10, 0x8000)   // answer by broadcast: we have no address
+        memcpy(msg + 28, mac, 6)
+        __put32(msg + 236, 0x63825363)
+        U32 o = 240
+        msg[o++] = 53
+        msg[o++] = 1
+        msg[o++] = type
+        if (type == 3) {
+            msg[o++] = 50
+            msg[o++] = 4
+            __put32(msg + o, dhcpOffer)
+            o += 4
+            msg[o++] = 54
+            msg[o++] = 4
+            __put32(msg + o, dhcpServer)
+            o += 4
+        }
+        msg[o++] = 55               // wanted: mask, gateway, DNS
+        msg[o++] = 3
+        msg[o++] = 1
+        msg[o++] = 3
+        msg[o++] = 6
+        msg[o++] = 255
+        __sendUdp(0xFFFFFFFF, 68, 67, msg, 300)
+    }
+
+    static U0 __dhcpInput(const U8* p, U32 length) {
+        if (up || length < 240 || p[0] != 2) return
+        if (__get32(p + 4) != dhcpXid || __get32(p + 236) != 0x63825363) return
+
+        U8 type = 0
+        U32 newMask = 0
+        U32 newGateway = 0
+        U32 newDns = 0
+        U32 server = 0
+        U32 o = 240
+        while (o + 1 < length && p[o] != 255) {
+            if (p[o] == 0) {
+                o++
+                continue
+            }
+            U32 n = p[o + 1]
+            const U8* v = p + o + 2
+            if (o + 2 + n > length) break
+            if (p[o] == 53 && n >= 1) type = v[0]
+            if (p[o] == 1 && n >= 4) newMask = __get32(v)
+            if (p[o] == 3 && n >= 4) newGateway = __get32(v)
+            if (p[o] == 6 && n >= 4) newDns = __get32(v)
+            if (p[o] == 54 && n >= 4) server = __get32(v)
+            o += 2 + n
+        }
+
+        if (type == 2 && dhcpState == 0) {              // offer
+            dhcpOffer = __get32(p + 16)
+            dhcpServer = server
+            dhcpState = 1
+            __dhcpSend(3)
+        } else if (type == 5 && dhcpState == 1) {       // ack
+            ip = __get32(p + 16)
+            mask = newMask ? newMask : 0xFFFFFF00
+            gateway = newGateway
+            dns = newDns ? newDns : newGateway
+            up = 1
+            print(String("net: ") + format(ip) + ", gateway " + format(gateway) + ", dns " + format(dns))
+        } else if (type == 6) {                         // nak: start over
+            dhcpState = 0
+            dhcpNextSend = 0
+        }
+    }
+
+    // ---- DNS ------------------------------------------------------------
+
+    // Past the name at `o`, 0 if it runs out of the packet.
+    static U32 __dnsSkipName(const U8* p, U32 length, U32 o) {
+        while (o < length) {
+            U8 c = p[o]
+            if (c == 0) return o + 1
+            if ((c & 0xC0) == 0xC0) return o + 2    // pointer to the rest
+            o += 1 + c
+        }
+        return 0
+    }
+
+    static U0 __dnsInput(const U8* p, U32 length) {
+        if (length < 12 || __get16(p) != dnsId || !(p[2] & 0x80)) return
+        U32 code = p[3] & 15
+        if (code != 0) {
+            dnsState = 3
+            return
+        }
+        U32 questions = __get16(p + 4)
+        U32 answers = __get16(p + 6)
+        U32 o = 12
+        for (U32 i = 0; i < questions; i++) {
+            o = __dnsSkipName(p, length, o)
+            if (!o) return
+            o += 4
+        }
+        for (U32 i = 0; i < answers; i++) {
+            o = __dnsSkipName(p, length, o)
+            if (!o || o + 10 > length) return
+            U32 type = __get16(p + o)
+            U32 n = __get16(p + o + 8)
+            o += 10
+            if (o + n > length) return
+            if (type == 1 && n == 4) {              // A: an IPv4 address
+                dnsAnswer = __get32(p + o)
+                dnsState = 2
+                return
+            }
+            o += n                                  // CNAME...: the A follows
+        }
+        dnsState = 3
+    }
+
+    // Ask the DNS server for `host` (checked by resolve).
+    static U0 __dnsAsk(const I8* host) {
+        MutexGuard g = MutexGuard(&lock)
+        dnsId = (U16)Clock.__rdtsc()
+        dnsPort = __port()
+        dnsState = 1
+
+        memset(msg, 0, 12)
+        __put16(msg, dnsId)
+        msg[2] = 1                  // recursion wanted
+        msg[5] = 1                  // one question
+        U32 o = 12
+        U32 label = o++             // each part is prefixed with its length
+        for (U32 i = 0; host[i]; i++) {
+            if (host[i] == '.') {
+                msg[label] = o - label - 1
+                label = o++
+            } else {
+                msg[o++] = host[i]
+            }
+        }
+        msg[label] = o - label - 1
+        if (msg[label]) msg[o++] = 0
+        __put16(msg + o, 1)         // A
+        __put16(msg + o + 2, 1)     // internet
+        __sendUdp(dns, dnsPort, 53, msg, o + 4)
+    }
+
+    static U8 __dnsTake(U32* address) {
+        MutexGuard g = MutexGuard(&lock)
+        U8 state = dnsState
+        if (state == 2) *address = dnsAnswer
+        if (state != 1) dnsState = 0
+        return state
+    }
+
+    static U0 __udpInput(const U8* p, U32 length) {
+        if (length < 8) return
+        U32 size = __get16(p + 4)
+        if (size < 8 || size > length) return
+        U16 from = __get16(p)
+        U16 port = __get16(p + 2)
+        if (from == 67 && port == 68) __dhcpInput(p + 8, size - 8)
+        if (from == 53 && dnsState == 1 && port == dnsPort) __dnsInput(p + 8, size - 8)
+    }
+
+    // ---- TCP ------------------------------------------------------------
+
+    static U8 __tcpSend(U32 to, U16 from, U16 port, U32 seq, U32 ack, U8 flags, U32 window, const U8* data, U32 length) {
+        U32 header = (flags & NET_TCP_SYN) ? 24 : 20
+        __put16(seg, from)
+        __put16(seg + 2, port)
+        __put32(seg + 4, seq)
+        __put32(seg + 8, ack)
+        seg[12] = (header / 4) << 4
+        seg[13] = flags
+        __put16(seg + 14, window)
+        __put16(seg + 16, 0)
+        __put16(seg + 18, 0)
+        if (flags & NET_TCP_SYN) {      // option: largest segment we take
+            seg[20] = 2
+            seg[21] = 4
+            __put16(seg + 22, NET_MSS)
+        }
+        if (length) memcpy(seg + header, data, length)
+        U32 total = header + length
+        __put16(seg + 16, __fold(__sum(seg, total, __pseudoSum(ip, to, total))))
+        return __sendIp(to, 6, seg, total)
+    }
+
+    static U0 __segment(Socket.It* s, U8 flags, U32 seq, const U8* data, U32 length) {
+        U32 ack = (flags & NET_TCP_ACK) ? s->rcvNxt : 0
+        __tcpSend(s->remoteIp, s->localPort, s->remotePort, seq, ack, flags, NET_RX_SIZE - s->rxCount, data, length)
+    }
+
+    // Send a segment that must be acknowledged: kept until it is.
+    static U0 __transmit(Socket.It* s, U8 flags, const U8* data, U32 length) {
+        if (length) memcpy(s->pending, data, length)
+        s->pendingLength = length
+        s->pendingFlags = flags
+        s->pendingSeq = s->sndNxt
+        s->pendingActive = 1
+        s->pendingSentAt = Scheduler.uptime()
+        s->pendingRto = NET_RTO_MS
+        s->pendingTries = 0
+        s->sndNxt += length + ((flags & (NET_TCP_SYN | NET_TCP_FIN)) ? 1 : 0)
+        __segment(s, flags, s->pendingSeq, s->pending, length)
+    }
+
+    static U0 __free(U32 index) {
+        Socket.It* s = sockets[index]
+        sockets[index] = nullptr
+        free(s->rx)
+        free(s->pending)
+        free(s)
+    }
+
+    static U0 __fail(Socket.It* s, I32 error) {
+        s->state = NET_FAILED
+        s->error = error
+        s->pendingActive = 0
+    }
+
+    // The program is done with sockets[index]: say goodbye, or just drop it.
+    static U0 __closeLocked(U32 index) {
+        Socket.It* s = sockets[index]
+        s->owner = nullptr
+        s->closedAt = Scheduler.uptime()
+        if (s->state == NET_OPEN && s->rxCount == 0) {
+            s->finWanted = !s->finSent      // sent by __timers, after `pending`
+            return
+        }
+        // Data nobody will read, or not connected: reset.
+        if (s->state != NET_FAILED) __segment(s, NET_TCP_RST | NET_TCP_ACK, s->sndNxt, nullptr, 0)
+        __free(index)
+    }
+
+    static U0 __tcpInput(U32 from, const U8* p, U32 length) {
+        if (length < 20) return
+        if (__fold(__sum(p, length, __pseudoSum(from, ip, length))) != 0) return
+        U16 port = __get16(p)
+        U16 local = __get16(p + 2)
+        U32 seq = __get32(p + 4)
+        U32 ack = __get32(p + 8)
+        U32 header = (p[12] >> 4) * 4
+        U8 flags = p[13]
+        if (header < 20 || header > length) return
+        const U8* data = p + header
+        U32 size = length - header
+
+        U32 index = NET_MAX_SOCKETS
+        for (U32 i = 0; i < NET_MAX_SOCKETS; i++) {
+            Socket.It* c = sockets[i]
+            if (c && c->remoteIp == from && c->remotePort == port && c->localPort == local) index = i
+        }
+
+        if (index == NET_MAX_SOCKETS) {
+            // Nobody here: tell the sender to give up.
+            if (flags & NET_TCP_RST) return
+            if (flags & NET_TCP_ACK) {
+                __tcpSend(from, local, port, ack, 0, NET_TCP_RST, 0, nullptr, 0)
+            } else {
+                U32 end = seq + size + ((flags & NET_TCP_SYN) ? 1 : 0) + ((flags & NET_TCP_FIN) ? 1 : 0)
+                __tcpSend(from, local, port, 0, end, NET_TCP_RST | NET_TCP_ACK, 0, nullptr, 0)
+            }
+            return
+        }
+        Socket.It* s = sockets[index]
+
+        if (flags & NET_TCP_RST) {
+            if (s->owner) __fail(s, UNHOLY_ERR_NET_RESET)
+            else __free(index)
+            return
+        }
+
+        if (s->state == NET_CONNECTING) {
+            if ((flags & (NET_TCP_SYN | NET_TCP_ACK)) == (NET_TCP_SYN | NET_TCP_ACK) && ack == s->sndNxt) {
+                s->rcvNxt = seq + 1
+                s->pendingActive = 0
+                s->state = NET_OPEN
+                __segment(s, NET_TCP_ACK, s->sndNxt, nullptr, 0)
+            }
+            return
+        }
+        if (s->state != NET_OPEN) return
+
+        if ((flags & NET_TCP_ACK) && s->pendingActive && ack == s->sndNxt) s->pendingActive = 0
+
+        U8 fin = (flags & NET_TCP_FIN) != 0
+        if (size == 0 && !fin) {
+            // Our ACK of its SYN was lost: it asks again.
+            if (flags & NET_TCP_SYN) __segment(s, NET_TCP_ACK, s->sndNxt, nullptr, 0)
+            return
+        }
+
+        // How much of this segment we already have: all of it for a
+        // retransmission, "negative" if something before it is missing.
+        U32 known = s->rcvNxt - seq
+        if ((I32)known >= 0 && known <= size) {
+            U32 take = size - known
+            if (take && !s->owner) {
+                // Closed on our side: this data has nowhere to go.
+                __segment(s, NET_TCP_RST | NET_TCP_ACK, s->sndNxt, nullptr, 0)
+                __free(index)
+                return
+            }
+            U32 room = NET_RX_SIZE - s->rxCount
+            if (take > room) {
+                take = room
+                fin = 0                 // not there yet
+            }
+            U32 tail = (s->rxHead + s->rxCount) % NET_RX_SIZE
+            U32 first = NET_RX_SIZE - tail
+            if (first > take) first = take
+            memcpy(s->rx + tail, data + known, first)
+            memcpy(s->rx, data + known + first, take - first)
+            s->rxCount += take
+            s->rcvNxt += take
+            if (fin && !s->peerClosed) {
+                s->rcvNxt += 1
+                s->peerClosed = 1
+            }
+        }
+        __segment(s, NET_TCP_ACK, s->sndNxt, nullptr, 0)
+    }
+
+    // ---- the network task -------------------------------------------------
+
+    static U0 __ipInput(const U8* p, U32 length) {
+        if (length < 20 || (p[0] >> 4) != 4) return
+        U32 header = (p[0] & 15) * 4
+        U32 total = __get16(p + 2)
+        if (header < 20 || total < header || total > length) return
+        if (__fold(__sum(p, header, 0)) != 0) return
+        if (__get16(p + 6) & 0x3FFF) return             // a fragment
+        U32 from = __get32(p + 12)
+        U32 to = __get32(p + 16)
+        if (up && to != ip && to != 0xFFFFFFFF) return
+        if (p[9] == 17) __udpInput(p + header, total - header)
+        if (p[9] == 6 && up && to == ip) __tcpInput(from, p + header, total - header)
+    }
+
+    static U0 __timers() {
+        U64 now = Scheduler.uptime()
+
+        if (!up && now >= dhcpNextSend) {
+            dhcpState = 0
+            dhcpNextSend = now + 2000
+            __dhcpSend(1)
+        }
+
+        for (U32 i = 0; i < NET_MAX_SOCKETS; i++) {
+            Socket.It* s = sockets[i]
+            if (!s) continue
+
+            if (s->pendingActive && now - s->pendingSentAt >= s->pendingRto) {
+                if (++s->pendingTries > NET_RETRIES) {
+                    __fail(s, UNHOLY_ERR_NET_TIMEOUT)
+                } else {
+                    s->pendingRto *= 2
+                    s->pendingSentAt = now
+                    __segment(s, s->pendingFlags, s->pendingSeq, s->pending, s->pendingLength)
+                }
+            }
+
+            if (s->finWanted && !s->pendingActive && s->state == NET_OPEN) {
+                s->finWanted = 0
+                s->finSent = 1
+                __transmit(s, NET_TCP_FIN | NET_TCP_ACK, nullptr, 0)
+            }
+
+            if (s->owner) continue
+            // Closed: gone once both sides said goodbye, or after a while.
+            U8 done = s->finSent && !s->pendingActive && s->peerClosed
+            if (s->state != NET_OPEN || done || now - s->closedAt > NET_LINGER_MS) __free(i)
+        }
+    }
+
+    static U0 __poll() {
+        MutexGuard g = MutexGuard(&lock)
+        for (U32 n = 0; n < 64; n++) {
+            U32 length = E1000.receive(frame)
+            if (length < 14) break
+            U16 type = __get16(frame + 12)
+            if (type == 0x0806) __arpInput(frame + 14, length - 14)
+            if (type == 0x0800) __ipInput(frame + 14, length - 14)
+        }
+        __timers()
+    }
+
+    static I64 __main(U0* arg) {
+        (U0)arg
+        if (!E1000.__init()) {
+            card = 1
+            print("net: no network card (e1000)")
+            while (1) Scheduler.sleep(1000)
+        }
+        memcpy(mac, E1000.mac(), 6)
+        dhcpXid = (U32)Clock.__rdtsc()
+        card = 2
+        while (1) {
+            __poll()
+            Scheduler.sleep(1)
+        }
+        return 0
+    }
+
+    U0 __init() {
+        Scheduler.spawn("network", __main, nullptr)
+    }
+
+    // ---- for the rest of the kernel, and programs (ELF.__apiNet*) ---------
+
+    U8 isUp() { return up }
+
+    // A program started at boot can be here before DHCP answered: give it
+    // a few seconds. Returns 1 once there is an address.
+    static U8 __ready() {
+        U64 start = Scheduler.uptime()
+        while (!up && card != 1 && Scheduler.uptime() - start < 5000) Scheduler.sleep(10)
+        return up
+    }
+
+    // "a.b.c.d" as an address. Returns 0 if `text` is something else.
+    static U8 __parse(const I8* text, U32* address) {
+        U32 value = 0
+        U32 part = 0
+        U32 parts = 0
+        U8 digits = 0
+        for (U32 i = 0; ; i++) {
+            I8 c = text[i]
+            if (c >= '0' && c <= '9') {
+                part = part * 10 + (c - '0')
+                digits = 1
+                if (part > 255) return 0
+            } else if ((c == '.' || c == 0) && digits) {
+                value = (value << 8) | part
+                part = 0
+                digits = 0
+                parts++
+                if (c == 0) break
+                if (parts == 4) return 0
+            } else {
+                return 0
+            }
+        }
+        if (parts != 4) return 0
+        *address = value
+        return 1
+    }
+
+    // The address of `host`, a name or "a.b.c.d". Returns 0 or an error.
+    I32 resolve(const I8* host, U32* address) {
+        if (__parse(host, address)) return 0
+
+        // A name: parts of 1 to 63 characters, 253 in all.
+        U32 length = 0
+        U32 part = 0
+        for (; host[length]; length++) {
+            if (host[length] == '.') {
+                if (part == 0) return UNHOLY_ERR_NET_NO_HOST
+                part = 0
+            } else if (++part > 63) {
+                return UNHOLY_ERR_NET_NO_HOST
+            }
+        }
+        if (length == 0 || length > 253) return UNHOLY_ERR_NET_NO_HOST
+        if (!__ready()) return UNHOLY_ERR_NET_DOWN
+
+        MutexGuard g = MutexGuard(&dnsLock)
+        for (U32 attempt = 0; attempt < 3; attempt++) {
+            __dnsAsk(host)
+            U64 start = Scheduler.uptime()
+            while (Scheduler.uptime() - start < 1500) {
+                Scheduler.sleep(2)
+                U8 state = __dnsTake(address)
+                if (state == 2) return 0
+                if (state == 3) return UNHOLY_ERR_NET_NO_HOST
+            }
+        }
+        __dnsTake(address)
+        return UNHOLY_ERR_NET_TIMEOUT
+    }
+
+    // Is the machine packets for `address` go through known? Asks if not.
+    static U8 __reachable(U32 address, U8 ask) {
+        MutexGuard g = MutexGuard(&lock)
+        U32 hop = ((address ^ ip) & mask) == 0 ? address : gateway
+        if (__arpFind(hop)) return 1
+        if (ask) __arpSend(1, NOBODY, hop)
+        return 0
+    }
+
+    static I64 __open(U32 address, U16 port) {
+        MutexGuard g = MutexGuard(&lock)
+        U32 index = NET_MAX_SOCKETS
+        for (U32 i = 0; i < NET_MAX_SOCKETS; i++) {
+            if (!sockets[i]) index = i
+        }
+        if (index == NET_MAX_SOCKETS) return UNHOLY_ERR_NET_FULL
+
+        Socket.It* s = (Socket.It*)malloc(sizeof(Socket.It))
+        memset(s, 0, sizeof(Socket.It))
+        s->id = nextSocketId++
+        s->owner = Scheduler.__current()
+        s->state = NET_CONNECTING
+        s->remoteIp = address
+        s->remotePort = port
+        s->localPort = __port()
+        s->sndNxt = (U32)Clock.__rdtsc()
+        s->rx = (U8*)malloc(NET_RX_SIZE)
+        s->pending = (U8*)malloc(NET_MSS)
+        sockets[index] = s
+        __transmit(s, NET_TCP_SYN, nullptr, 0)
+        return (I64)s->id
+    }
+
+    // The caller's socket `id`, NET_MAX_SOCKETS if it has none. Under lock.
+    static U32 __find(U64 id) {
+        for (U32 i = 0; i < NET_MAX_SOCKETS; i++) {
+            Socket.It* s = sockets[i]
+            if (s && s->id == id && s->owner == Scheduler.__current()) return i
+        }
+        return NET_MAX_SOCKETS
+    }
+
+    // 1 = connected, 0 = not yet, < 0 = failed.
+    static I32 __connected(U64 id) {
+        MutexGuard g = MutexGuard(&lock)
+        U32 i = __find(id)
+        if (i == NET_MAX_SOCKETS) return UNHOLY_ERR_NET_BAD_SOCKET
+        if (sockets[i]->state == NET_FAILED) return sockets[i]->error
+        return sockets[i]->state == NET_OPEN
+    }
+
+    U0 close(U64 id) {
+        MutexGuard g = MutexGuard(&lock)
+        U32 i = __find(id)
+        if (i != NET_MAX_SOCKETS) __closeLocked(i)
+    }
+
+    // Open a TCP connection. Returns the socket (> 0) or an error.
+    I64 connect(U32 address, U16 port) {
+        if (!__ready()) return UNHOLY_ERR_NET_DOWN
+
+        // Ask who the next machine on the way is, every 250 ms for a second.
+        U64 start = Scheduler.uptime()
+        U64 nextAsk = 0
+        while (1) {
+            U64 waited = Scheduler.uptime() - start
+            U8 ask = waited >= nextAsk
+            if (__reachable(address, ask)) break
+            if (waited >= 1000) return UNHOLY_ERR_NET_TIMEOUT
+            if (ask) nextAsk = waited + 250
+            Scheduler.sleep(2)
+        }
+
+        I64 id = __open(address, port)
+        if (id < 0) return id
+        I32 r = 0
+        start = Scheduler.uptime()
+        while (r == 0 && Scheduler.uptime() - start < NET_CONNECT_MS) {
+            Scheduler.sleep(1)
+            r = __connected(id)
+        }
+        if (r == 1) return id
+        close(id)
+        return r ? r : UNHOLY_ERR_NET_TIMEOUT
+    }
+
+    // Send up to NET_MSS bytes if the previous ones were acknowledged.
+    // Returns how many were (0 = not now), or an error.
+    static I64 __sendSome(U64 id, const U8* data, U64 length) {
+        MutexGuard g = MutexGuard(&lock)
+        U32 i = __find(id)
+        if (i == NET_MAX_SOCKETS) return UNHOLY_ERR_NET_BAD_SOCKET
+        Socket.It* s = sockets[i]
+        if (s->state == NET_FAILED) return s->error
+        if (s->pendingActive) return 0
+        U32 n = length > NET_MSS ? NET_MSS : (U32)length
+        __transmit(s, NET_TCP_ACK | NET_TCP_PSH, data, n)
+        return n
+    }
+
+    // Send everything. Returns `length`, or an error.
+    I64 send(U64 id, const U8* data, U64 length) {
+        U64 sent = 0
+        while (sent < length) {
+            I64 r = __sendSome(id, data + sent, length - sent)
+            if (r < 0) return r
+            if (r == 0) Scheduler.sleep(1)      // fails by itself after NET_RETRIES
+            sent += r
+        }
+        return (I64)sent
+    }
+
+    static I64 __take(U64 id, U8* buffer, U64 max) {
+        MutexGuard g = MutexGuard(&lock)
+        U32 i = __find(id)
+        if (i == NET_MAX_SOCKETS) return UNHOLY_ERR_NET_BAD_SOCKET
+        Socket.It* s = sockets[i]
+        if (s->rxCount) {
+            U32 n = max > s->rxCount ? s->rxCount : (U32)max
+            U32 first = NET_RX_SIZE - s->rxHead
+            if (first > n) first = n
+            memcpy(buffer, s->rx + s->rxHead, first)
+            memcpy(buffer + first, s->rx, n - first)
+            // The peer may have stopped on a full window: tell it there is room.
+            U8 wasFull = NET_RX_SIZE - s->rxCount < 2 * NET_MSS
+            s->rxHead = (s->rxHead + n) % NET_RX_SIZE
+            s->rxCount -= n
+            if (wasFull && s->state == NET_OPEN) __segment(s, NET_TCP_ACK, s->sndNxt, nullptr, 0)
+            return n
+        }
+        if (s->state == NET_FAILED) return s->error
+        if (s->peerClosed) return 0
+        return UNHOLY_ERR_NET_TIMEOUT
+    }
+
+    // Receive up to `max` bytes, waiting at most `timeoutMs` for the first
+    // ones. Returns how many, 0 once the peer closed and everything was
+    // read, UNHOLY_ERR_NET_TIMEOUT if nothing came yet, or another error.
+    I64 recv(U64 id, U8* buffer, U64 max, U64 timeoutMs) {
+        if (max == 0) return 0
+        U64 start = Scheduler.uptime()
+        while (1) {
+            I64 r = __take(id, buffer, max)
+            if (r != UNHOLY_ERR_NET_TIMEOUT) return r
+            if (Scheduler.uptime() - start >= timeoutMs) return r
+            Scheduler.sleep(1)
+        }
+    }
+
+    // A task ended: close what it left open.
+    U0 __taskCleanup(Task.It* task) {
+        MutexGuard g = MutexGuard(&lock)
+        for (U32 i = 0; i < NET_MAX_SOCKETS; i++) {
+            if (sockets[i] && sockets[i]->owner == task) __closeLocked(i)
+        }
+    }
+}

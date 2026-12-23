@@ -1,0 +1,44 @@
+#!/bin/sh
+# BearSSL (TLS 1.0 to 1.2, MIT license, https://bearssl.org) for programs:
+#   src/   its source, downloaded here (not in this repo)
+#   obj/   one object per source file, built with the SDK
+# Link a program with it by giving unholy-cc `-Iports/bearssl/src/inc` and
+# `ports/bearssl/obj/*.o` (what it does not use is dropped). Example:
+# programs/browser.
+#
+#   ports/bearssl/build <path to unholy-cc>
+#
+# Does nothing if they are already there. Remove them to do it again.
+set -e
+CC=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+cd "$(dirname "$0")"
+
+VERSION=0.6
+SHA256=6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14
+
+if [ ! -d src ]; then
+    TMP=$(mktemp -d)
+    trap 'rm -rf "$TMP"' EXIT
+    curl -fL -o "$TMP/bearssl.tar.gz" "https://bearssl.org/bearssl-$VERSION.tar.gz"
+    SUM=$( (sha256sum "$TMP/bearssl.tar.gz" 2>/dev/null || shasum -a 256 "$TMP/bearssl.tar.gz") | cut -d' ' -f1)
+    [ "$SUM" = "$SHA256" ] || { echo "bearssl: wrong checksum for the download: $SUM" >&2; exit 1; }
+    tar -xzf "$TMP/bearssl.tar.gz" -C "$TMP"
+    mkdir src
+    mv "$TMP/bearssl-$VERSION/src" src/src
+    mv "$TMP/bearssl-$VERSION/inc" src/inc
+    mv "$TMP/bearssl-$VERSION/LICENSE.txt" src/
+    rm -rf obj
+fi
+
+if [ ! -d obj ]; then
+    echo "  BEARSSL (once: a few hundred files)"
+    rm -rf obj.tmp
+    mkdir obj.tmp
+    # BR_i386 / BR_amd64 = 0: no SSE / AES-NI code, which needs compiler
+    # headers (x86intrin.h) the SDK does not have. Plain C is used instead.
+    for f in $(find src/src -name '*.c' | sort); do
+        "$CC" -c "$f" -o "obj.tmp/$(basename "${f%.c}").o" -w \
+            -Ilibc -Isrc/inc -Isrc/src -DBR_i386=0 -DBR_amd64=0
+    done
+    mv obj.tmp obj
+fi

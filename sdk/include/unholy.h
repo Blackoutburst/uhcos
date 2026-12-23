@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define UNHOLY_API_VERSION 9
+#define UNHOLY_API_VERSION 12
 
 #include "unholy_keys.h"   // KEY_*, MOD_*, MOUSE_*
 #include "unholy_task.h"   // TASK_*
@@ -97,7 +97,9 @@ typedef struct KernelApi {
     void (*drawText)(unsigned int* buf, int width, int height, int x, int y,
                      const char* text, unsigned int color, float scale);
                                                 // text may hold c[RRRGGGBBB; color codes
-    void (*textSize)(float scale, int* charWidth, int* charHeight);  // monospace
+    void (*textSize)(float scale, int* charWidth, int* charHeight);
+                                                // charHeight: a line. charWidth: a digit, as
+                                                // a rough size only (see textWidth, v12)
 
     // v6: directories. Each program has a current directory, inherited from
     // the one that started it: every path given to the API may be relative to it.
@@ -120,6 +122,30 @@ typedef struct KernelApi {
     long (*writeFile)(const char* path, const void* buf, unsigned long size);
                                                 // replaces the whole file (created if needed)
     int  (*removeFile)(const char* path);       // file or empty directory, 0 = ok
+
+    // v10: network (TCP over IPv4, outgoing connections). Addresses are in
+    // host order: 10.0.2.15 is 0x0A00020F. Results < 0 are errors.
+    int  (*netResolve)(const char* host, unsigned int* address);
+                                                // a name (DNS) or "a.b.c.d"; 0 = ok
+    long (*netConnect)(unsigned int address, unsigned int port);
+                                                // socket (> 0); closed with the program if not before
+    long (*netSend)(long socket, const void* buf, unsigned long size);
+                                                // all of it: returns size
+    long (*netRecv)(long socket, void* buf, unsigned long max, unsigned long timeoutMs);
+                                                // bytes read; 0 = the other side closed and all was read;
+                                                // UNHOLY_ERR_NET_TIMEOUT = nothing within timeoutMs (0 = don't wait)
+    void (*netClose)(long socket);
+
+    // v11: images
+    unsigned int* (*imageDecode)(const void* data, unsigned long size, int* width, int* height);
+                                                // a PNG, JPEG, GIF (first frame), BMP, TGA, PSD or PNM file
+                                                // as width * height 0xAARRGGBB pixels, top row first: free()
+
+    // v12: text is drawn with a TrueType font: UTF-8, and not fixed-width.
+    int (*textWidth)(const char* text, unsigned long length, float scale);
+                                                // pixels the first `length` bytes of text take when drawn
+                                                // by drawText (color codes count for nothing)
+                                                // them. 0 = not one of those, or more than 4096 pixels wide or high
 } KernelApi;
 
 // Errors (spawn, readDir, setCwd, kill, files)
@@ -127,6 +153,12 @@ typedef struct KernelApi {
 #define UNHOLY_ERR_NOT_DIR    -13
 #define UNHOLY_ERR_IS_DIR     -14
 #define UNHOLY_ERR_KERNEL_TASK -40   // kill: not a program
+#define UNHOLY_ERR_NET_DOWN    -50   // no network card, or no address yet (DHCP)
+#define UNHOLY_ERR_NET_TIMEOUT -51   // no answer
+#define UNHOLY_ERR_NET_RESET   -52   // connection refused or dropped by the other side
+#define UNHOLY_ERR_NET_NO_HOST -53   // no such name
+#define UNHOLY_ERR_NET_FULL    -54   // too many sockets
+#define UNHOLY_ERR_NET_BAD_SOCKET -55
 
 // Signature of a program's entry point (_start, provided by crt0).
 typedef int (*UnholyEntry)(const KernelApi* api, int argc, char** argv);
@@ -185,6 +217,19 @@ static inline long writeFile(const char* path, const void* buf, unsigned long si
     return __kapi->writeFile(path, buf, size);
 }
 static inline int removeFile(const char* path)                  { return __kapi->removeFile(path); }
+static inline int netResolve(const char* host, unsigned int* address) { return __kapi->netResolve(host, address); }
+static inline long netConnect(unsigned int address, unsigned int port) { return __kapi->netConnect(address, port); }
+static inline long netSend(long socket, const void* buf, unsigned long size) { return __kapi->netSend(socket, buf, size); }
+static inline long netRecv(long socket, void* buf, unsigned long max, unsigned long timeoutMs) {
+    return __kapi->netRecv(socket, buf, max, timeoutMs);
+}
+static inline void netClose(long socket)                        { __kapi->netClose(socket); }
+static inline unsigned int* imageDecode(const void* data, unsigned long size, int* width, int* height) {
+    return __kapi->imageDecode(data, size, width, height);
+}
+static inline int textWidth(const char* text, unsigned long length, float scale) {
+    return __kapi->textWidth(text, length, scale);
+}
 #endif
 
 #ifdef __cplusplus

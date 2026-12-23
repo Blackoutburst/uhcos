@@ -33,7 +33,7 @@ namespace Shell {
     static String msg = ""
     static String draft = ""
     
-    static F32 fontScale = 0.5f
+    static F32 fontScale = 0.3f
     static F32 fontSpacing = 0
     
     static I32 cursorPosition = 0
@@ -151,7 +151,6 @@ namespace Shell {
         U64 fbs[2] = { 0 }
         Graphics.framebufferSize(fbs)
         F32 fontHeight = Graphics.Font.textHeight("", fontScale)
-        F32 prefixWidth = Graphics.Font.textWidth(prefix + " " , fontScale, fontSpacing)
         I32 y = fbs[1] - fontHeight * 2
         I32 msgY = y + fontHeight / 2
         Graphics.quad(0, y, fbs[0], 1, {255})
@@ -163,8 +162,7 @@ namespace Shell {
         if (foreground) return
 
         if ((((Clock.ms() - lastKeyTime) / (BLINK_SPEED/2)) % 2) == 0) {
-            I32 step = Graphics.Font.advance(fontScale, fontSpacing)
-            I32 x = cursorPosition * step + step / 4 + prefixWidth
+            I32 x = (I32)Graphics.Font.textWidth(prefix + " " + msg.substring(0, cursorPosition), fontScale, fontSpacing)
             Graphics.quad(x, msgY, 5, fontHeight, {255, 255, 255})
         }
     }

@@ -149,13 +149,14 @@ extern "C" {
 #   undef memcpy
 #endif
 U0* memcpy(U0* __restrict dest, const U0* __restrict src, size_t n) {
-    U8* pdest = (U8*)dest
-    const U8* psrc = (const U8*)src
-
-    for (size_t i = 0; i < n; i++) {
-        pdest[i] = psrc[i]
-    }
-
+    // 8 bytes at a time, then what is left (screens and windows are copied
+    // with this every frame).
+    U0* d = dest
+    const U0* s = src
+    size_t words = n >> 3
+    size_t rest = n & 7
+    asm volatile ("rep movsq" : "+D"(d), "+S"(s), "+c"(words) : : "memory")
+    asm volatile ("rep movsb" : "+D"(d), "+S"(s), "+c"(rest) : : "memory")
     return dest
 }
 
@@ -163,12 +164,12 @@ U0* memcpy(U0* __restrict dest, const U0* __restrict src, size_t n) {
 #   undef memset
 #endif
 U0* memset(U0* s, I32 c, size_t n) {
-    U8* p = (U8*)s
-
-    for (size_t i = 0; i < n; i++) {
-        p[i] = (U8)c
-    }
-
+    U0* d = s
+    U64 pattern = (U64)(U8)c * 0x0101010101010101
+    size_t words = n >> 3
+    size_t rest = n & 7
+    asm volatile ("rep stosq" : "+D"(d), "+c"(words) : "a"(pattern) : "memory")
+    asm volatile ("rep stosb" : "+D"(d), "+c"(rest) : "a"(pattern) : "memory")
     return s
 }
 

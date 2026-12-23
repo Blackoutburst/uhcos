@@ -7,23 +7,23 @@
 // stuff will eventually break.
 
 void *memcpy(void *restrict dest, const void *restrict src, size_t n) {
-    uint8_t *pdest = dest;
-    const uint8_t *psrc = src;
-
-    for (size_t i = 0; i < n; i++) {
-        pdest[i] = psrc[i];
-    }
-
+    // 8 bytes at a time, then what is left.
+    void *d = dest;
+    const void *s = src;
+    size_t words = n >> 3;
+    size_t rest = n & 7;
+    __asm__ volatile ("rep movsq" : "+D"(d), "+S"(s), "+c"(words) : : "memory");
+    __asm__ volatile ("rep movsb" : "+D"(d), "+S"(s), "+c"(rest) : : "memory");
     return dest;
 }
 
 void *memset(void *s, int c, size_t n) {
-    uint8_t *p = s;
-
-    for (size_t i = 0; i < n; i++) {
-        p[i] = (uint8_t)c;
-    }
-
+    void *d = s;
+    uint64_t pattern = (uint64_t)(uint8_t)c * 0x0101010101010101ull;
+    size_t words = n >> 3;
+    size_t rest = n & 7;
+    __asm__ volatile ("rep stosq" : "+D"(d), "+c"(words) : "a"(pattern) : "memory");
+    __asm__ volatile ("rep stosb" : "+D"(d), "+c"(rest) : "a"(pattern) : "memory");
     return s;
 }
 

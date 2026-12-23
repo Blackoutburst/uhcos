@@ -105,6 +105,7 @@ extern "C" U0 kmain() {
     }
 
     U64 hhdm = hhdm_request.response->offset
+    Paging.__init(hhdm)
 
     limine_memmap_entry* mmap = nullptr
     for (U64 i = 0; i < memmap_request.response->entry_count; i++) {
@@ -155,6 +156,8 @@ extern "C" U0 kmain() {
     if (fsDrive < 0) Panic.message("no FAT32 disk found")
 
     Interrupts.__enableIrqs()
+
+    Net.__init()
 
     main()
     

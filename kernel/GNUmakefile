@@ -388,6 +388,7 @@ obj-$(ARCH)/freestanding-lgrt/src/freestanding-lgrt.c.o: override CFLAGS += -fno
 
 # stb_image.h and the stdlib.h it wants, as system headers: no warnings.
 obj-$(ARCH)/src/stb/stb_image.cpp.o: override CXXFLAGS += -isystem src/stb
+obj-$(ARCH)/src/stb/stb_truetype.cpp.o: override CXXFLAGS += -isystem src/stb
 
 # Compilation rules for *.c files.
 obj-$(ARCH)/%.c.o: %.c GNUmakefile obj-$(ARCH)/CC obj-$(ARCH)/CFLAGS obj-$(ARCH)/CPPFLAGS

@@ -2,6 +2,15 @@
 
 extern "C" const U8 ascii_bmp[]
 
+// The TrueType font built into the kernel, and stb_truetype behind a few
+// functions (stb/stb_truetype.cpp).
+extern "C" const U8 font_ttf[]
+extern "C" I32 ttfInit(const U8* data)
+extern "C" F32 ttfScale(F32 pixels)
+extern "C" I32 ttfGlyph(I32 codepoint)
+extern "C" I32 ttfAdvance(I32 glyph)
+extern "C" U8* ttfBitmap(I32 glyph, F32 scale, I32* w, I32* h, I32* xoff, I32* yoff)
+
 namespace Graphics {
     static limine_framebuffer* fb
     static U32* backBuffer = nullptr 
@@ -10,13 +19,17 @@ namespace Graphics {
     // format can be copied as is, no per-pixel conversion.
     static U8 __nativeRgb = 0
 
-    // Drawing target: nullptr = the screen's back buffer, else a 0xRRGGBB
-    // buffer (drawTextTo). Whoever draws holds drawLock: the window server
-    // for a whole frame, a program for one drawText.
-    static U32* target = nullptr
-    static I32 targetW = 0
-    static I32 targetH = 0
+    // The window server holds drawLock for a whole frame. Text into a
+    // program's buffer (drawTextTo) shares nothing with the screen and
+    // takes no lock.
     static Mutex drawLock
+
+    // Everything drawn on the screen is cut to this rectangle (x1 and y1
+    // excluded): the window server redraws only what changed.
+    static I32 clipX0 = 0
+    static I32 clipY0 = 0
+    static I32 clipX1 = 0
+    static I32 clipY1 = 0
 
     Mutex* __drawLock() { return &drawLock }
 
@@ -30,7 +43,23 @@ namespace Graphics {
             && fb->green_mask_size == 8 && fb->green_mask_shift == 8
             && fb->blue_mask_size == 8 && fb->blue_mask_shift == 0
 
+        __resetClip()
         Font.__init()
+    }
+
+    U0 __setClip(I32 x0, I32 y0, I32 x1, I32 y1) {
+        clipX0 = x0 < 0 ? 0 : x0
+        clipY0 = y0 < 0 ? 0 : y0
+        clipX1 = x1 > (I32)fb->width ? (I32)fb->width : x1
+        clipY1 = y1 > (I32)fb->height ? (I32)fb->height : y1
+    }
+
+    U0 __resetClip() {
+        __setClip(0, 0, (I32)fb->width, (I32)fb->height)
+    }
+
+    U0 __fill32(U32* dst, U64 count, U32 color) {
+        asm volatile ("rep stosl" : "+D"(dst), "+c"(count) : "a"(color) : "memory")
     }
 
     U32* __line(I32 y) {
@@ -42,13 +71,25 @@ namespace Graphics {
     }
 
     U0 clear() {
-        U32 color = __pixel(clearColor.x, clearColor.y, clearColor.z)
-        U32* dst = backBuffer
-        U64 count = fb->width * fb->height
-        asm volatile ("rep stosl" : "+D"(dst), "+c"(count) : "a"(color) : "memory")
+        quad(0, 0, (I32)fb->width, (I32)fb->height, clearColor)
     }
 
+    // Show the clip rectangle of the back buffer.
+    U0 __present() {
+        if (clipX0 >= clipX1) return
+        U64 bytes = (U64)(clipX1 - clipX0) * sizeof(U32)
+        for (I32 y = clipY0; y < clipY1; y++) {
+            U8* screenLine = (U8*)fb->address + (U64)y * fb->pitch + (U64)clipX0 * sizeof(U32)
+            memcpy(screenLine, __line(y) + clipX0, bytes)
+        }
+    }
+
+    // Show the whole back buffer.
     U0 swap() {
+        if (fb->pitch == fb->width * sizeof(U32)) {
+            memcpy(fb->address, backBuffer, fb->width * fb->height * sizeof(U32))
+            return
+        }
         for (U64 y = 0; y < fb->height; y++) {
             U8* screenLine = (U8*)fb->address + y * fb->pitch
             U32* backLine = backBuffer + y * fb->width
@@ -62,7 +103,7 @@ namespace Graphics {
     }
 
     U32 __pixel(U8 red, U8 green, U8 blue) {
-        if (target) return ((U32)red << 16) | ((U32)green << 8) | blue
+        if (__nativeRgb) return ((U32)red << 16) | ((U32)green << 8) | blue
         return __channel(red, fb->red_mask_size, fb->red_mask_shift)
             | __channel(green, fb->green_mask_size, fb->green_mask_shift)
             | __channel(blue, fb->blue_mask_size, fb->blue_mask_shift)
@@ -85,12 +126,7 @@ namespace Graphics {
     }
 
     U0 __putPixel(I32 x, I32 y, U32 color) {
-        if (target) {
-            if (x < 0 || y < 0 || x >= targetW || y >= targetH) return
-            target[(U64)y * targetW + x] = color
-            return
-        }
-        if (x < 0 || y < 0 || x >= (I32)fb->width || y >= (I32)fb->height) return
+        if (x < clipX0 || y < clipY0 || x >= clipX1 || y >= clipY1) return
 
         __line(y)[x] = color
     }
@@ -100,24 +136,21 @@ namespace Graphics {
     }
 
     U0 quad(I32 x, I32 y, I32 w, I32 h, Vector3<I32> color) {
-        I32 x0 = x < 0 ? 0 : x
-        I32 y0 = y < 0 ? 0 : y
-        I32 x1 = x + w > (I32)fb->width  ? (I32)fb->width  : x + w
-        I32 y1 = y + h > (I32)fb->height ? (I32)fb->height : y + h
+        I32 x0 = x < clipX0 ? clipX0 : x
+        I32 y0 = y < clipY0 ? clipY0 : y
+        I32 x1 = x + w > clipX1 ? clipX1 : x + w
+        I32 y1 = y + h > clipY1 ? clipY1 : y + h
         if (x0 >= x1 || y0 >= y1) return
 
         U32 pcolor = __pixel(color.x, color.y, color.z)
-        for (I32 yo = y0; yo < y1; yo++) {
-            U32* row = __line(yo)
-            for (I32 xo = x0; xo < x1; xo++) row[xo] = pcolor
-        }
+        for (I32 yo = y0; yo < y1; yo++) __fill32(__line(yo) + x0, (U64)(x1 - x0), pcolor)
     }
 
     U0 buffer(I32 x, I32 y, I32 w, I32 h, const U32* pixels) {
-        I32 x0 = x < 0 ? 0 : x
-        I32 y0 = y < 0 ? 0 : y
-        I32 x1 = x + w > (I32)fb->width  ? (I32)fb->width  : x + w
-        I32 y1 = y + h > (I32)fb->height ? (I32)fb->height : y + h
+        I32 x0 = x < clipX0 ? clipX0 : x
+        I32 y0 = y < clipY0 ? clipY0 : y
+        I32 x1 = x + w > clipX1 ? clipX1 : x + w
+        I32 y1 = y + h > clipY1 ? clipY1 : y + h
         if (x0 >= x1 || y0 >= y1) return
 
         U64 count = (U64)(x1 - x0)
@@ -138,25 +171,18 @@ namespace Graphics {
     }
 
     // Text (with c[RRRGGGBBB; color codes) into any 0xRRGGBB buffer, in
-    // `color` until the first code.
+    // `color` until the first code. No lock, no allocation: programs call
+    // this once per word.
     U0 drawTextTo(U32* buf, I32 width, I32 height, I32 x, I32 y, const I8* text, U32 color, F32 scale) {
-        MutexGuard g = MutexGuard(&drawLock)
-        target = buf
-        targetW = width
-        targetH = height
-        String start = String("c[")
-        U32 parts[3] = { (color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF }
-        for (I32 i = 0; i < 3; i++) {
-            start += (I8)('0' + parts[i] / 100)
-            start += (I8)('0' + parts[i] / 10 % 10)
-            start += (I8)('0' + parts[i] % 10)
-        }
-        start += ";"
-        // coloredText does not handle two codes in a row: no default color
-        // when the text starts with its own.
-        if (text[0] == 'c' && text[1] == '[') Font.coloredText(String(text), x, y, scale, 0)
-        else Font.coloredText(start + text, x, y, scale, 0)
-        target = nullptr
+        if (!buf || !text || width <= 0 || height <= 0) return
+        U32 length = 0
+        while (text[length]) length++
+        Font.__run(buf, width, 0, 0, width, height, 0, (const U8*)text, length, x, y, scale, 0, color & 0xFFFFFF, 1)
+    }
+
+    // Width in pixels of `length` bytes of text drawn by drawTextTo.
+    I32 textWidthOf(const I8* text, U32 length, F32 scale) {
+        return Font.measure(text, length, scale)
     }
 
     U0 framebufferSize(U64* framebufferSize) {
@@ -172,36 +198,53 @@ namespace Graphics {
         I32 dh = (I32)(h * scale)
         if (dw <= 0 || dh <= 0) return
 
-        I32 x0 = x < 0 ? 0 : x
-        I32 y0 = y < 0 ? 0 : y
-        I32 x1 = x + dw > (I32)fb->width  ? (I32)fb->width  : x + dw
-        I32 y1 = y + dh > (I32)fb->height ? (I32)fb->height : y + dh
+        I32 x0 = x < clipX0 ? clipX0 : x
+        I32 y0 = y < clipY0 ? clipY0 : y
+        I32 x1 = x + dw > clipX1 ? clipX1 : x + dw
+        I32 y1 = y + dh > clipY1 ? clipY1 : y + dh
+        if (x0 >= x1 || y0 >= y1) return
 
         // Source pixels per screen pixel, 16.16 fixed point.
         U64 stepX = ((U64)w << 16) / dw
         U64 stepY = ((U64)h << 16) / dh
+        U8 native = __nativeRgb
+        // Opaque B, G, R, x pixels are the screen's own format: copy rows.
+        U8 copy = native && !alpha && bytesPerPixel == 4 && dw == w && dh == h
 
         for (I32 sy = y0; sy < y1; sy++) {
             const U8* row = top + (I64)(((U64)(sy - y) * stepY) >> 16) * rowStep
             U32* dst = __line(sy)
 
-            for (I32 sx = x0; sx < x1; sx++) {
-                const U8* p = row + (((U64)(sx - x) * stepX) >> 16) * bytesPerPixel
-                U8 a = alpha ? p[3] : 255
+            if (copy) {
+                memcpy(dst + x0, row + (U64)(x0 - x) * 4, (U64)(x1 - x0) * 4)
+                continue
+            }
+
+            U64 at = (U64)(x0 - x) * stepX
+            for (I32 sx = x0; sx < x1; sx++, at += stepX) {
+                const U8* p = row + (at >> 16) * bytesPerPixel
+                U32 a = alpha ? p[3] : 255
                 if (a == 0) continue                 // fully transparent
                 if (a == 255) {
-                    dst[sx] = __pixel(p[2], p[1], p[0])
+                    dst[sx] = native ? ((U32)p[2] << 16) | ((U32)p[1] << 8) | p[0] : __pixel(p[2], p[1], p[0])
                     continue
                 }
                 // Blend: src * a + dst * (1 - a)
                 U8 dr = 0
                 U8 dg = 0
                 U8 db = 0
-                __unpixel(dst[sx], &dr, &dg, &db)
+                if (native) {
+                    U32 d = dst[sx]
+                    dr = (U8)(d >> 16)
+                    dg = (U8)(d >> 8)
+                    db = (U8)d
+                } else {
+                    __unpixel(dst[sx], &dr, &dg, &db)
+                }
                 U32 r = (p[2] * a + dr * (255 - a)) / 255
                 U32 g = (p[1] * a + dg * (255 - a)) / 255
                 U32 b = (p[0] * a + db * (255 - a)) / 255
-                dst[sx] = __pixel((U8)r, (U8)g, (U8)b)
+                dst[sx] = native ? (r << 16) | (g << 8) | b : __pixel((U8)r, (U8)g, (U8)b)
             }
         }
     }
@@ -256,9 +299,238 @@ namespace Graphics {
     namespace Font {
         static U32 ascii_width = 0
         static U32 ascii_height = 0
-    
+
+        // The font sheet decoded once: one byte per pixel (set or not),
+        // glyph after glyph, and for each glyph the box its ink fits in.
+        static U8* glyphMask = nullptr
+        static U16 inkX0[256]
+        static U16 inkX1[256]       // excluded; inkX1 <= inkX0: nothing to draw
+        static U16 inkY0[256]
+        static U16 inkY1[256]
+
+        #define FONT_MAP_MAX 512    // widest scaled glyph drawn the fast way
+
+        // TrueType state (see below).
+        #define TTF_SLOTS       4096        // a power of 2
+        #define TTF_MAX_GLYPHS  3000
+        #define TTF_MAX_BYTES   (8 * 1024 * 1024)
+        #define TTF_EM          0.875f      // letter size (em), of the line height
+        #define TTF_BASELINE    0.78f       // where letters sit, of the line height
+
+        static U8 ttfReady = 0
+        static Mutex ttfLock
+        static U64 ttfKey[TTF_SLOTS]        // 0: free. Else size and character
+        static U8* ttfBits[TTF_SLOTS]       // nullptr: nothing to draw (a space)
+        static I32 ttfAdvanceOf[TTF_SLOTS]  // 1/64 pixel
+        static I16 ttfW[TTF_SLOTS]
+        static I16 ttfH[TTF_SLOTS]
+        static I16 ttfX[TTF_SLOTS]
+        static I16 ttfY[TTF_SLOTS]
+        static U32 ttfCount = 0
+        static U64 ttfBytes = 0
+
+        static U32 __digits(const U8* p) {
+            U32 v = 0
+            for (I32 i = 0; i < 3; i++) v = v * 10 + (p[i] >= '0' && p[i] <= '9' ? p[i] - '0' : 0)
+            return v > 255 ? 255 : v
+        }
+
+
         U0 __init() {
             Graphics.BmpImage.size(ascii_bmp, &ascii_width, &ascii_height)
+            U32 cw = ascii_width / 16
+            U32 ch = ascii_height / 16
+            if (cw == 0 || ch == 0) return
+            glyphMask = (U8*)malloc((U64)256 * cw * ch)
+            for (U32 c = 0; c < 256; c++) {
+                U32 x0 = cw
+                U32 x1 = 0
+                U32 y0 = ch
+                U32 y1 = 0
+                U8* m = glyphMask + (U64)c * cw * ch
+                for (U32 py = 0; py < ch; py++) {
+                    for (U32 px = 0; px < cw; px++) {
+                        U8 set = __fontPixelSet((U8)c, (I32)px, (I32)py) ? 1 : 0
+                        m[py * cw + px] = set
+                        if (!set) continue
+                        if (px < x0) x0 = px
+                        if (px + 1 > x1) x1 = px + 1
+                        if (py < y0) y0 = py
+                        if (py + 1 > y1) y1 = py + 1
+                    }
+                }
+                inkX0[c] = (U16)x0
+                inkX1[c] = (U16)x1
+                inkY0[c] = (U16)y0
+                inkY1[c] = (U16)y1
+            }
+            ttfReady = ttfInit(font_ttf) ? 1 : 0
+        }
+
+        // ---- TrueType -------------------------------------------------------
+        // All text is drawn with the built-in TrueType font (the bitmap sheet
+        // above is what is left when it cannot be read). Text is UTF-8.
+        //
+        // A text `scale` means what it always did: a line is 64 * scale
+        // pixels high (textHeight). Letters are sized and placed to fit it.
+        //
+        // Glyphs are drawn once per size by stb_truetype and kept as
+        // coverage (0..255) in a hash table, emptied when it gets too big.
+        // ttfLock is held for a whole run of text, drawn or measured.
+
+        // Letter size for a text scale, in quarter pixels (the cache's sizes).
+        static U32 __ttfSize(F32 scale) {
+            U32 ch = ascii_height / 16
+            U32 size = (U32)(ch * scale * TTF_EM * 4.0f + 0.5f)
+            return size < 4 ? 4 : size
+        }
+
+        // The cache slot of character `cp` at `size`, drawn now if need be.
+        static U32 __ttfSlot(U32 cp, U32 size) {
+            U64 key = ((U64)1 << 63) | ((U64)size << 32) | cp
+            U32 mask = TTF_SLOTS - 1
+            U32 slot = (cp * 2654435761u ^ size * 40503u) & mask
+            while (ttfKey[slot]) {
+                if (ttfKey[slot] == key) return slot
+                slot = (slot + 1) & mask
+            }
+
+            if (ttfCount >= TTF_MAX_GLYPHS || ttfBytes >= TTF_MAX_BYTES) {
+                for (U32 i = 0; i < TTF_SLOTS; i++) {
+                    if (ttfKey[i]) free(ttfBits[i])
+                    ttfKey[i] = 0
+                    ttfBits[i] = nullptr
+                }
+                ttfCount = 0
+                ttfBytes = 0
+                slot = (cp * 2654435761u ^ size * 40503u) & mask
+            }
+
+            F32 fontScale = ttfScale(size / 4.0f)
+            I32 glyph = ttfGlyph((I32)cp)
+            I32 w = 0
+            I32 h = 0
+            I32 xoff = 0
+            I32 yoff = 0
+            U8* bits = ttfBitmap(glyph, fontScale, &w, &h, &xoff, &yoff)
+            if (w <= 0 || h <= 0 || w > 30000 || h > 30000) {
+                free(bits)
+                bits = nullptr
+                w = 0
+                h = 0
+            }
+            ttfKey[slot] = key
+            ttfBits[slot] = bits
+            ttfAdvanceOf[slot] = (I32)(ttfAdvance(glyph) * fontScale * 64.0f + 0.5f)
+            ttfW[slot] = (I16)w
+            ttfH[slot] = (I16)h
+            ttfX[slot] = (I16)xoff
+            ttfY[slot] = (I16)yoff
+            ttfCount = ttfCount + 1
+            ttfBytes = ttfBytes + (U64)w * h
+            return slot
+        }
+
+        // The character at str[*at] (UTF-8; a byte that is not is taken as
+        // Latin-1), *at moved past it.
+        static U32 __utf8(const U8* str, U32 length, U32* at) {
+            U32 i = *at
+            U32 c = str[i]
+            U32 more = c >= 0xF0 && c < 0xF8 ? 3 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xC2 && c < 0xE0 ? 1 : 0
+            *at = i + 1
+            if (!more || i + more >= length) return c
+            U32 cp = more == 3 ? c & 0x07 : more == 2 ? c & 0x0F : c & 0x1F
+            for (U32 k = 1; k <= more; k++) {
+                if ((str[i + k] & 0xC0) != 0x80) return c
+                cp = (cp << 6) | (str[i + k] & 0x3F)
+            }
+            *at = i + 1 + more
+            return cp
+        }
+
+        // Coverage `bits` (w by h) blended into `dst` in color `rgb`, top left
+        // at (gx, gy), cut to x0, y0..x1, y1.
+        static U0 __blend8(U32* dst, I32 stride, I32 x0, I32 y0, I32 x1, I32 y1, const U8* bits, I32 w, I32 h, I32 gx, I32 gy, U32 rgb, U32 pcolor, U8 screen) {
+            I32 pxFrom = gx < x0 ? x0 - gx : 0
+            I32 pyFrom = gy < y0 ? y0 - gy : 0
+            I32 pxTo = gx + w > x1 ? x1 - gx : w
+            I32 pyTo = gy + h > y1 ? y1 - gy : h
+            if (pxFrom >= pxTo) return
+
+            U32 cr = (rgb >> 16) & 0xFF
+            U32 cg = (rgb >> 8) & 0xFF
+            U32 cb = rgb & 0xFF
+            U8 direct = !screen || __nativeRgb      // dst pixels are 0xRRGGBB
+            for (I32 py = pyFrom; py < pyTo; py++) {
+                const U8* row = bits + py * w
+                U32* out = dst + (I64)(gy + py) * stride + gx
+                for (I32 px = pxFrom; px < pxTo; px++) {
+                    U32 a = row[px]
+                    if (a == 0) continue
+                    if (a == 255) {
+                        out[px] = pcolor
+                        continue
+                    }
+                    U8 dr = 0
+                    U8 dg = 0
+                    U8 db = 0
+                    if (direct) {
+                        U32 d = out[px]
+                        dr = (U8)(d >> 16)
+                        dg = (U8)(d >> 8)
+                        db = (U8)d
+                    } else {
+                        __unpixel(out[px], &dr, &dg, &db)
+                    }
+                    U32 red = (cr * a + dr * (255 - a)) / 255
+                    U32 green = (cg * a + dg * (255 - a)) / 255
+                    U32 blue = (cb * a + db * (255 - a)) / 255
+                    out[px] = direct ? (red << 16) | (green << 8) | blue : __pixel((U8)red, (U8)green, (U8)blue)
+                }
+            }
+        }
+
+        // A run of text drawn into `dst` (see __run), or only measured when
+        // `dst` is nullptr. Returns its width in pixels.
+        static I32 __ttfRun(U32* dst, I32 stride, I32 x0, I32 y0, I32 x1, I32 y1, U8 screen, const U8* str, U32 length, I32 x, I32 y, F32 scale, I32 spacing, U32 rgb, U8 codes) {
+            if (scale <= 0.0f) return 0
+            U32 ch = ascii_height / 16
+            I32 cell = (I32)(ch * scale)
+            // Accents and tails may stick out of the line a little.
+            if (dst && (y - cell >= y1 || y + 2 * cell <= y0)) return 0
+
+            U32 size = __ttfSize(scale)
+            I32 baseline = y + (I32)(cell * TTF_BASELINE + 0.5f)
+            I32 extra = (I32)(spacing * scale * 64.0f)
+            U32 pcolor = screen ? __pixel((U8)(rgb >> 16), (U8)(rgb >> 8), (U8)rgb) : rgb
+
+            MutexGuard g = MutexGuard(&ttfLock)
+            I32 pen = 0         // 1/64 pixel
+            U32 i = 0
+            while (i < length && str[i]) {
+                while (codes && str[i] == 'c' && i + 11 < length && str[i + 1] == '[' && str[i + 11] == ';') {
+                    rgb = (__digits(str + i + 2) << 16) | (__digits(str + i + 5) << 8) | __digits(str + i + 8)
+                    pcolor = screen ? __pixel((U8)(rgb >> 16), (U8)(rgb >> 8), (U8)rgb) : rgb
+                    i += 12
+                }
+                if (!str[i]) break
+                U32 cp = __utf8(str, length, &i)
+                U32 slot = __ttfSlot(cp, size)
+                if (dst && ttfBits[slot]) {
+                    I32 gx = x + ((pen + 32) >> 6) + ttfX[slot]
+                    if (gx < x1) __blend8(dst, stride, x0, y0, x1, y1, ttfBits[slot], ttfW[slot], ttfH[slot], gx, baseline + ttfY[slot], rgb, pcolor, screen)
+                }
+                pen += ttfAdvanceOf[slot] + extra
+            }
+            return (pen + 63) >> 6
+        }
+
+        // Width in pixels of `length` bytes of text, color codes not counted.
+        I32 measure(const I8* text, U32 length, F32 scale) {
+            if (!text) return 0
+            if (ttfReady) return __ttfRun(nullptr, 0, 0, 0, 0, 0, 0, (const U8*)text, length, 0, 0, scale, 0, 0, 1)
+            String str = String(text).substring(0, length)
+            return (I32)textWidth(str, scale, 0)
         }
     
         U0 systemFont(U8 buff[], I32 x, I32 y, I32 scale) {
@@ -303,84 +575,269 @@ namespace Graphics {
             return ch * scale
         }
 
+        // The width of a digit: text is not fixed-width any more, this is for
+        // rough sizes only (use textWidth / measure).
         I32 advance(F32 scale, I32 spacing) {
+            if (ttfReady) return __ttfRun(nullptr, 0, 0, 0, 0, 0, 0, (const U8*)"0", 1, 0, 0, scale, spacing, 0, 0)
             U32 cw = ascii_width / 16
             return (I32)(cw * scale + (spacing - 24) * scale)
         }
 
+        // Width of `str`, not counting its c[RRRGGGBBB; color codes.
         F32 textWidth(String str, F32 scale, I32 spacing) {
-            String nstr = str
-            for (U32 i = 0; nstr[i]; i++) {
-                if (nstr[i] == 'c' && i+11 < str.length && nstr[i+1] == '[' && nstr[i+11] == ';') {
-                    for (I32 j = 0; j < 12; j++) {
-                        nstr.removeAt(i)
-                    }
+            if (ttfReady) return (F32)__ttfRun(nullptr, 0, 0, 0, 0, 0, 0, (const U8*)str.handle, str.length, 0, 0, scale, spacing, 0, 1)
+            U32 count = 0
+            for (U32 i = 0; i < str.length; i++) {
+                if (str[i] == 'c' && i + 11 < str.length && str[i + 1] == '[' && str[i + 11] == ';') {
+                    i += 11
+                    continue
                 }
+                count++
             }
-            
-            return nstr.length * advance(scale, spacing)
+            return count * advance(scale, spacing)
         }
 
-        // This is art
-        U0 coloredText(String str, I32 x, I32 y, F32 scale, I32 spacing) {
-            Vector3 color = {255}
-            String nstr = str
-            I32 step = advance(scale, spacing)
-            I32 strIndex = 0
-            for (U32 i = 0; str[i]; i++) {
-                if (nstr[i] == 'c' && i+11 < str.length && nstr[i+1] == '[' && nstr[i+11] == ';') {
-                    i+=2
-                    String tmp = ""
-                    tmp += (I8)nstr[i++] 
-                    tmp += (I8)nstr[i++]
-                    tmp += (I8)nstr[i++]
-                    color.x = atoi(tmp)
-                    tmp = ""
-                    tmp += (I8)nstr[i++] 
-                    tmp += (I8)nstr[i++]
-                    tmp += (I8)nstr[i++]
-                    color.y = atoi(tmp)
-                    tmp = ""
-                    tmp += (I8)nstr[i++] 
-                    tmp += (I8)nstr[i++]
-                    tmp += (I8)nstr[i++]
-                    color.z = atoi(tmp)
-                    i++
-                }
-                
-                font(str[i], x + strIndex * step, y, scale, color)
-                strIndex++
+        // For each pixel of a scaled glyph, the font sheet pixel it shows.
+        // Returns the scaled size, 0 if it does not fit `map`.
+        static I32 __scaleMap(U16* map, U32 sourceSize, F32 scale) {
+            I32 size = (I32)(sourceSize * scale)
+            if (size > FONT_MAP_MAX) return 0
+            for (I32 i = 0; i < size; i++) {
+                I32 src = (I32)(i / scale)
+                map[i] = (U16)(src >= (I32)sourceSize ? 0xFFFF : src)
             }
+            return size
         }
 
-        U0 text(String str, I32 x, I32 y, F32 scale, Vector3<I32> color, I32 spacing) {
-            I32 step = advance(scale, spacing)
-            for (I32 i = 0; str[i]; i++) {
-                font(str[i], x + i * step, y, scale, color)
+        // First index of `map` (ascending) holding `value` or more.
+        static I32 __mapFind(const U16* map, I32 size, U32 value) {
+            I32 lo = 0
+            I32 hi = size
+            while (lo < hi) {
+                I32 mid = (lo + hi) / 2
+                if (map[mid] < value) lo = mid + 1
+                else hi = mid
             }
+            return lo
         }
 
-        U0 font(U8 c, I32 x, I32 y, F32 scale, Vector3<I32> color) {
-            if (scale <= 0.0f) return
+        // One glyph into `dst` (`stride` pixels a row), cut to x0, y0..x1, y1.
+        static U0 __glyph(U32* dst, I32 stride, I32 x0, I32 y0, I32 x1, I32 y1, U8 c, I32 x, I32 y, const U16* xmap, I32 scw, const U16* ymap, I32 sch, U32 pcolor) {
+            if (inkX1[c] <= inkX0[c]) return
+            if (x >= x1 || y >= y1 || x + scw <= x0 || y + sch <= y0) return
+
+            // Only the part of the cell with ink in it.
+            I32 pxFrom = __mapFind(xmap, scw, inkX0[c])
+            I32 pxTo = __mapFind(xmap, scw, inkX1[c])
+            I32 pyFrom = __mapFind(ymap, sch, inkY0[c])
+            I32 pyTo = __mapFind(ymap, sch, inkY1[c])
+            if (x + pxFrom < x0) pxFrom = x0 - x
+            if (y + pyFrom < y0) pyFrom = y0 - y
+            if (x + pxTo > x1) pxTo = x1 - x
+            if (y + pyTo > y1) pyTo = y1 - y
+            if (pxFrom >= pxTo) return
 
             U32 cw = ascii_width / 16
             U32 ch = ascii_height / 16
-            
-            I32 scw = cw * scale
-            I32 sch = ch * scale
-
-            U32 pcolor = __pixel(color.x, color.y, color.z)
-
-            for (I32 py = 0; py < sch; py++) {
-                for (I32 px = 0; px < scw; px++) {
-                    I32 srcPx = (I32)(px / scale);
-                    I32 srcPy = (I32)(py / scale);
-
-                    if (srcPx >= (I32)cw || srcPy >= (I32)ch) continue;
-
-                    if (__fontPixelSet(c, srcPx, srcPy)) Graphics.__putPixel(x + px, y + py, pcolor)
+            const U8* mask = glyphMask + (U64)c * cw * ch
+            for (I32 py = pyFrom; py < pyTo; py++) {
+                const U8* row = mask + (U32)ymap[py] * cw
+                U32* out = dst + (I64)(y + py) * stride + x
+                for (I32 px = pxFrom; px < pxTo; px++) {
+                    if (row[xmap[px]]) out[px] = pcolor
                 }
             }
+        }
+
+        // Smooth text. The font sheet is much larger than the text usually
+        // drawn: shrunk glyphs are kept as coverage (0..255: how much of each
+        // pixel is ink, a box filter over the sheet) and blended in, one set
+        // of 256 glyphs per scale used. Scales of 1 and more stay sharp.
+        #define FONT_SMOOTH_MAX 8
+        static F32 smoothScale[FONT_SMOOTH_MAX]
+        static U8* smoothAlpha[FONT_SMOOTH_MAX]
+        static U32 smoothCount = 0          // sets are never changed once counted
+        static Mutex smoothLock             // held to add one
+
+        static I32 __smoothCell(U32 source, F32 scale, I32 size) {
+            I32 cell = (I32)(source * scale)
+            return cell >= size ? size - 1 : cell
+        }
+
+        // The coverage of all glyphs at `scale` (scw by sch each), or nullptr
+        // when there are too many scales already (drawn sharp then).
+        static const U8* __smooth(F32 scale, I32 scw, I32 sch) {
+            for (U32 i = 0; i < smoothCount; i++) {
+                if (smoothScale[i] == scale) return smoothAlpha[i]
+            }
+            MutexGuard g = MutexGuard(&smoothLock)
+            for (U32 i = 0; i < smoothCount; i++) {
+                if (smoothScale[i] == scale) return smoothAlpha[i]
+            }
+            if (smoothCount == FONT_SMOOTH_MAX) return nullptr
+
+            U32 cw = ascii_width / 16
+            U32 ch = ascii_height / 16
+            U64 cells = (U64)scw * sch
+            U8* alpha = (U8*)malloc(256 * cells)
+            U32* ink = (U32*)malloc(sizeof(U32) * cells)        // sheet pixels set, per cell
+            U32* total = (U32*)malloc(sizeof(U32) * cells)      // sheet pixels, per cell
+            memset(alpha, 0, 256 * cells)
+            memset(total, 0, sizeof(U32) * cells)
+            for (U32 py = 0; py < ch; py++) {
+                I32 cy = __smoothCell(py, scale, sch)
+                for (U32 px = 0; px < cw; px++) total[cy * scw + __smoothCell(px, scale, scw)]++
+            }
+            for (U32 c = 0; c < 256; c++) {
+                if (inkX1[c] <= inkX0[c]) continue
+                memset(ink, 0, sizeof(U32) * cells)
+                const U8* mask = glyphMask + (U64)c * cw * ch
+                for (U32 py = inkY0[c]; py < inkY1[c]; py++) {
+                    I32 cy = __smoothCell(py, scale, sch)
+                    for (U32 px = inkX0[c]; px < inkX1[c]; px++) {
+                        if (mask[py * cw + px]) ink[cy * scw + __smoothCell(px, scale, scw)]++
+                    }
+                }
+                U8* out = alpha + c * cells
+                for (U64 i = 0; i < cells; i++) {
+                    if (total[i]) out[i] = (U8)(ink[i] * 255 / total[i])
+                }
+            }
+            free(ink)
+            free(total)
+
+            smoothScale[smoothCount] = scale
+            smoothAlpha[smoothCount] = alpha
+            smoothCount = smoothCount + 1
+            return alpha
+        }
+
+        // One smooth glyph into `dst`, cut to x0, y0..x1, y1. `screen`: dst
+        // holds screen pixels (`pcolor` is `rgb` in that format).
+        static U0 __glyphSmooth(U32* dst, I32 stride, I32 x0, I32 y0, I32 x1, I32 y1, U8 c, I32 x, I32 y, const U8* alpha, I32 scw, I32 sch, F32 scale, U32 rgb, U32 pcolor, U8 screen) {
+            if (inkX1[c] <= inkX0[c]) return
+            if (x >= x1 || y >= y1 || x + scw <= x0 || y + sch <= y0) return
+
+            I32 pxFrom = __smoothCell(inkX0[c], scale, scw)
+            I32 pxTo = __smoothCell(inkX1[c] - 1, scale, scw) + 1
+            I32 pyFrom = __smoothCell(inkY0[c], scale, sch)
+            I32 pyTo = __smoothCell(inkY1[c] - 1, scale, sch) + 1
+            if (x + pxFrom < x0) pxFrom = x0 - x
+            if (y + pyFrom < y0) pyFrom = y0 - y
+            if (x + pxTo > x1) pxTo = x1 - x
+            if (y + pyTo > y1) pyTo = y1 - y
+            if (pxFrom >= pxTo) return
+
+            U32 cr = (rgb >> 16) & 0xFF
+            U32 cg = (rgb >> 8) & 0xFF
+            U32 cb = rgb & 0xFF
+            U8 direct = !screen || __nativeRgb      // dst pixels are 0xRRGGBB
+            const U8* glyph = alpha + (U64)c * scw * sch
+            for (I32 py = pyFrom; py < pyTo; py++) {
+                const U8* row = glyph + py * scw
+                U32* out = dst + (I64)(y + py) * stride + x
+                for (I32 px = pxFrom; px < pxTo; px++) {
+                    U32 a = row[px]
+                    if (a == 0) continue
+                    if (a == 255) {
+                        out[px] = pcolor
+                        continue
+                    }
+                    U8 dr = 0
+                    U8 dg = 0
+                    U8 db = 0
+                    if (direct) {
+                        U32 d = out[px]
+                        dr = (U8)(d >> 16)
+                        dg = (U8)(d >> 8)
+                        db = (U8)d
+                    } else {
+                        __unpixel(out[px], &dr, &dg, &db)
+                    }
+                    U32 red = (cr * a + dr * (255 - a)) / 255
+                    U32 green = (cg * a + dg * (255 - a)) / 255
+                    U32 blue = (cb * a + db * (255 - a)) / 255
+                    out[px] = direct ? (red << 16) | (green << 8) | blue : __pixel((U8)red, (U8)green, (U8)blue)
+                }
+            }
+        }
+
+        // Any size (scaled glyphs wider than FONT_MAP_MAX), pixel by pixel.
+        static U0 __glyphSlow(U32* dst, I32 stride, I32 x0, I32 y0, I32 x1, I32 y1, U8 c, I32 x, I32 y, F32 scale, U32 pcolor) {
+            U32 cw = ascii_width / 16
+            U32 ch = ascii_height / 16
+            I32 scw = cw * scale
+            I32 sch = ch * scale
+            const U8* mask = glyphMask + (U64)c * cw * ch
+            for (I32 py = 0; py < sch; py++) {
+                if (y + py < y0 || y + py >= y1) continue
+                I32 srcPy = (I32)(py / scale)
+                if (srcPy >= (I32)ch) continue
+                for (I32 px = 0; px < scw; px++) {
+                    if (x + px < x0 || x + px >= x1) continue
+                    I32 srcPx = (I32)(px / scale)
+                    if (srcPx >= (I32)cw) continue
+                    if (mask[srcPy * cw + srcPx]) dst[(I64)(y + py) * stride + x + px] = pcolor
+                }
+            }
+        }
+
+        // A run of text into `dst` (`stride` pixels a row), cut to x0, y0..x1,
+        // y1. `screen`: dst is the back buffer (screen pixel format), else it
+        // holds 0xRRGGBB. `rgb` is the color; with `codes`, c[RRRGGGBBB; in the
+        // text changes it (a code needs a character after it).
+        U0 __run(U32* dst, I32 stride, I32 x0, I32 y0, I32 x1, I32 y1, U8 screen, const U8* str, U32 length, I32 x, I32 y, F32 scale, I32 spacing, U32 rgb, U8 codes) {
+            if (ttfReady) {
+                __ttfRun(dst, stride, x0, y0, x1, y1, screen, str, length, x, y, scale, spacing, rgb, codes)
+                return
+            }
+            if (scale <= 0.0f || !glyphMask) return
+            U32 cw = ascii_width / 16
+            U32 ch = ascii_height / 16
+            I32 sch = (I32)(ch * scale)
+            I32 step = advance(scale, spacing)
+            if (y >= y1 || y + sch <= y0) return        // not a single row shows
+
+            // Shrunk: smooth. Else sharp, through maps when they fit.
+            I32 smoothW = (I32)(cw * scale)
+            const U8* smooth = scale < 1.0f && smoothW > 0 && sch > 0 ? __smooth(scale, smoothW, sch) : nullptr
+            U16 xmap[FONT_MAP_MAX]
+            U16 ymap[FONT_MAP_MAX]
+            I32 scw = smooth ? 0 : __scaleMap(xmap, cw, scale)
+            I32 mapped = scw ? __scaleMap(ymap, ch, scale) : 0
+            U32 pcolor = screen ? __pixel((U8)(rgb >> 16), (U8)(rgb >> 8), (U8)rgb) : rgb
+
+            I32 pen = x
+            for (U32 i = 0; i < length && str[i]; i++) {
+                while (codes && str[i] == 'c' && i + 11 < length && str[i + 1] == '[' && str[i + 11] == ';') {
+                    rgb = (__digits(str + i + 2) << 16) | (__digits(str + i + 5) << 8) | __digits(str + i + 8)
+                    pcolor = screen ? __pixel((U8)(rgb >> 16), (U8)(rgb >> 8), (U8)rgb) : rgb
+                    i += 12
+                }
+                if (step > 0 && pen >= x1) break        // the rest is off to the right
+                if (smooth) __glyphSmooth(dst, stride, x0, y0, x1, y1, str[i], pen, y, smooth, smoothW, sch, scale, rgb, pcolor, screen)
+                else if (mapped) __glyph(dst, stride, x0, y0, x1, y1, str[i], pen, y, xmap, scw, ymap, sch, pcolor)
+                else __glyphSlow(dst, stride, x0, y0, x1, y1, str[i], pen, y, scale, pcolor)
+                pen += step
+            }
+        }
+
+        static U0 __screenRun(const U8* str, U32 length, I32 x, I32 y, F32 scale, I32 spacing, Vector3<I32> color, U8 codes) {
+            U32 rgb = ((U32)(color.x & 0xFF) << 16) | ((U32)(color.y & 0xFF) << 8) | (U32)(color.z & 0xFF)
+            __run(backBuffer, (I32)fb->width, clipX0, clipY0, clipX1, clipY1, 1, str, length, x, y, scale, spacing, rgb, codes)
+        }
+
+        // Text with c[RRRGGGBBB; color codes, white until the first one.
+        U0 coloredText(String str, I32 x, I32 y, F32 scale, I32 spacing) {
+            __screenRun((const U8*)str.handle, str.length, x, y, scale, spacing, {255}, 1)
+        }
+
+        U0 text(String str, I32 x, I32 y, F32 scale, Vector3<I32> color, I32 spacing) {
+            __screenRun((const U8*)str.handle, str.length, x, y, scale, spacing, color, 0)
+        }
+
+        U0 font(U8 c, I32 x, I32 y, F32 scale, Vector3<I32> color) {
+            __screenRun(&c, 1, x, y, scale, 0, color, 0)
         }
     }
 }

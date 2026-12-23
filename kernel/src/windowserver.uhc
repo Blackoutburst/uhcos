@@ -105,11 +105,54 @@ namespace WindowServer {
     static I32 dragX = 0
     static I32 dragY = 0
 
+    // What changed on the screen since the last frame, as one rectangle
+    // (x1, y1 excluded; empty when x1 <= x0). A frame redraws only that, and
+    // no frame is drawn while nothing changes. Under `lock`.
+    static I32 damageX0 = 0
+    static I32 damageY0 = 0
+    static I32 damageX1 = 0
+    static I32 damageY1 = 0
+    static U8 damageAll = 1
+
+    static U0 __damage(I32 x, I32 y, I32 w, I32 h) {
+        if (w <= 0 || h <= 0) return
+        if (damageX1 <= damageX0) {
+            damageX0 = x
+            damageY0 = y
+            damageX1 = x + w
+            damageY1 = y + h
+            return
+        }
+        if (x < damageX0) damageX0 = x
+        if (y < damageY0) damageY0 = y
+        if (x + w > damageX1) damageX1 = x + w
+        if (y + h > damageY1) damageY1 = y + h
+    }
+
+    // A window and its frame.
+    static U0 __damageWindow(Window* w) {
+        __damage(w->x - WINDOW_BORDER, w->y - WINDOW_TITLE_H, w->width + 2 * WINDOW_BORDER, w->height + WINDOW_TITLE_H + WINDOW_BORDER)
+    }
+
+    // Redraw the whole screen at the next frame. Call it (or damage()) when
+    // what Desktop.render draws changes: the desktop is not redrawn otherwise.
+    U0 invalidate() {
+        damageAll = 1
+    }
+
+    U0 damage(I32 x, I32 y, I32 w, I32 h) {
+        MutexGuard g = MutexGuard(&lock)
+        __damage(x, y, w, h)
+    }
+
+    // The cursor as last drawn.
+    static I32 cursorX = 0
+    static I32 cursorY = 0
+    static U8 cursorShown = 0
+
     U0 __drawMouseCursor() {
-        if (!Mouse.isPresent()) return
-        I32 x = Mouse.x()
-        I32 y = Mouse.y()
-        Graphics.BmpImage.draw(cursor_bmp, x, y)
+        if (!cursorShown) return
+        Graphics.BmpImage.draw(cursor_bmp, cursorX, cursorY)
     }
 
     static Window* __find(U64 id) {
@@ -126,6 +169,7 @@ namespace WindowServer {
         if (focused == w) focused = nullptr
         if (captured == w) captured = nullptr
         if (dragged == w) dragged = nullptr
+        if (w->isOpen()) __damageWindow(w)
         windows.removeAt(index)
         w->~Window()
         free(w)
@@ -149,6 +193,7 @@ namespace WindowServer {
     static U0 __raise(Window* w) {
         for (U64 i = 0; i < windows.size(); i++) {
             if (windows[i] == w) {
+                if (i + 1 != windows.size()) __damageWindow(w)
                 windows.removeAt(i)
                 windows.push(w)
                 return
@@ -186,9 +231,15 @@ namespace WindowServer {
 
     static U0 __setFocus(Window* w) {
         if (w == focused) return
-        if (focused) focused->push(__event(EVENT_FOCUS_OUT))
+        if (focused) {
+            focused->push(__event(EVENT_FOCUS_OUT))
+            __damageWindow(focused)     // its frame changes color
+        }
         focused = w
-        if (w) w->push(__event(EVENT_FOCUS_IN))
+        if (w) {
+            w->push(__event(EVENT_FOCUS_IN))
+            __damageWindow(w)
+        }
     }
 
     static U0 __deliver(Window* w, Mouse.Event.It* m) {
@@ -212,9 +263,15 @@ namespace WindowServer {
 
     static U8 __mouse(Mouse.Event.It* m) {
         if (dragged) {
-            dragged->x = m->x - dragX
-            dragged->y = m->y - dragY
-            if (dragged->y < WINDOW_TITLE_H) dragged->y = WINDOW_TITLE_H   // keep the title bar reachable
+            I32 x = m->x - dragX
+            I32 y = m->y - dragY
+            if (y < WINDOW_TITLE_H) y = WINDOW_TITLE_H   // keep the title bar reachable
+            if (x != dragged->x || y != dragged->y) {
+                __damageWindow(dragged)
+                dragged->x = x
+                dragged->y = y
+                __damageWindow(dragged)
+            }
             if (!(m->buttons & MOUSE_LEFT)) dragged = nullptr
             return 0
         }
@@ -304,6 +361,7 @@ namespace WindowServer {
         U8 ctrlAlt = (k->modifiers & MOD_CTRL) && (k->modifiers & MOD_ALT)
         if (k->pressed && !k->repeat && ctrlAlt && k->code == KEY_F1) {
             consoleMode = !consoleMode
+            invalidate()
             return 1
         }
         if (k->pressed && !k->repeat && ctrlShift && k->code == KEY_T) {
@@ -351,6 +409,7 @@ namespace WindowServer {
         w->task = Scheduler.__current()
         w->open()
         windows.push(w)
+        __damageWindow(w)
         __setFocus(w)
         return w->id
     }
@@ -392,17 +451,62 @@ namespace WindowServer {
         }
     }
 
-    static U0 __render() {
+    // Collect what has to be redrawn into the clip rectangle. 0: nothing.
+    static U8 __takeDamage() {
+        MutexGuard g = MutexGuard(&lock)
+
+        // The cursor moved (or showed up): where it was and where it is.
+        U32 cw = 0
+        U32 ch = 0
+        Graphics.BmpImage.size(cursor_bmp, &cw, &ch)
+        U8 shown = Mouse.isPresent()
+        I32 mx = Mouse.x()
+        I32 my = Mouse.y()
+        if (shown != cursorShown || (shown && (mx != cursorX || my != cursorY))) {
+            if (cursorShown) __damage(cursorX, cursorY, (I32)cw, (I32)ch)
+            if (shown) __damage(mx, my, (I32)cw, (I32)ch)
+            cursorShown = shown
+            cursorX = mx
+            cursorY = my
+        }
+
+        // Windows whose program showed a new picture.
+        for (U64 i = 0; i < windows.size(); i++) {
+            Window* w = windows[i]
+            if (!w->isDirty) continue
+            w->isDirty = 0
+            if (w->isOpen()) __damage(w->x, w->y, w->width, w->height)
+        }
+
+        if (damageAll) Graphics.__resetClip()
+        else if (damageX1 > damageX0) Graphics.__setClip(damageX0, damageY0, damageX1, damageY1)
+        else return 0
+        damageAll = 0
+        damageX0 = 0
+        damageY0 = 0
+        damageX1 = 0
+        damageY1 = 0
+        return 1
+    }
+
+    // Draw a frame if something changed. Returns whether it did.
+    static U8 __render() {
         MutexGuard g = MutexGuard(Graphics.__drawLock())
         if (consoleMode) {
+            // The console's text can change at any time: all of it, always.
+            Graphics.__resetClip()
             Graphics.clear()
             Shell.render()
-        } else {
-            Desktop.render()
-            __compose()
-            __drawMouseCursor()
+            Graphics.__present()
+            return 1
         }
-        Graphics.swap()
+        if (!__takeDamage()) return 0
+        Desktop.render()
+        __compose()
+        __drawMouseCursor()
+        Graphics.__present()
+        Graphics.__resetClip()
+        return 1
     }
 
     static I64 __main(unused U0* arg) {
@@ -414,11 +518,14 @@ namespace WindowServer {
             Shell.update()
             ELF.__reapOrphans()
 
-            __render()
+            U8 drawn = __render()
 
             Keyboard.__end()
 
-            //Scheduler.sleep(16)
+            // Nothing to draw: leave the processor to the programs. The
+            // console is redrawn whole each time: no more than ~100 a second.
+            if (!drawn) Scheduler.sleep(1)
+            else if (consoleMode) Scheduler.sleep(10)
         }
     }
 

@@ -1,0 +1,159 @@
+// Intel e1000 network card (82540EM: QEMU's `-device e1000`, and the 82574L
+// `e1000e` that QEMU's q35 machine has by default).
+//
+// No interrupts: the network task polls receive(). Not locked: Net calls
+// everything here with its own lock held.
+
+#define E1000_CTRL    0x0000
+#define E1000_IMC     0x00D8
+#define E1000_RCTL    0x0100
+#define E1000_TCTL    0x0400
+#define E1000_TIPG    0x0410
+#define E1000_RDBAL   0x2800
+#define E1000_RDBAH   0x2804
+#define E1000_RDLEN   0x2808
+#define E1000_RDH     0x2810
+#define E1000_RDT     0x2818
+#define E1000_TDBAL   0x3800
+#define E1000_TDBAH   0x3804
+#define E1000_TDLEN   0x3808
+#define E1000_TDH     0x3810
+#define E1000_TDT     0x3818
+#define E1000_MTA     0x5200
+#define E1000_RAL     0x5400
+#define E1000_RAH     0x5404
+
+#define E1000_RX_COUNT 64
+#define E1000_TX_COUNT 16
+#define E1000_BUFFER   2048
+
+namespace E1000 {
+    static U8* mmio = nullptr
+    static U8 address[6] = { 0 }
+
+    // Descriptors are two U64: the buffer's physical address, then
+    //   receive:  length (0..15), status (32..39), errors (40..47)
+    //   transmit: length (0..15), command (24..31), status (32..39)
+    static volatile U64* rxRing = nullptr
+    static volatile U64* txRing = nullptr
+    static U8* rxBuffers = nullptr
+    static U8* txBuffers = nullptr
+    static U32 rxNext = 0
+    static U32 txNext = 0
+
+    static U32 __read(U32 reg) {
+        return *(volatile U32*)(mmio + reg)
+    }
+
+    static U0 __write(U32 reg, U32 value) {
+        *(volatile U32*)(mmio + reg) = value
+    }
+
+    U8 isPresent() { return mmio != nullptr }
+    const U8* mac() { return address }
+
+    // Returns 1 if a card was found and started.
+    U8 __init() {
+        static const U16 devices[] = { 0x100E, 0x100F, 0x10D3, 0 }
+        PCI.Device.It d
+        if (!PCI.find(0x8086, devices, &d)) return 0
+
+        U64 bar = PCI.memoryBar(&d, 0)
+        if (!bar) return 0
+        PCI.write32(&d, PCI_COMMAND, PCI.read32(&d, PCI_COMMAND) | PCI_CMD_MEMORY | PCI_CMD_MASTER)
+        mmio = Paging.mapDevice(bar, 128 * 1024)
+
+        __write(E1000_IMC, 0xFFFFFFFF)                  // no interrupts
+        __write(E1000_CTRL, __read(E1000_CTRL) | (1 << 26))   // reset
+        Scheduler.sleep(10)
+        __write(E1000_IMC, 0xFFFFFFFF)
+        // Link up, speed from the PHY; not held in reset.
+        U32 ctrl = __read(E1000_CTRL)
+        ctrl |= (1 << 5) | (1 << 6)
+        ctrl &= ~((U32)(1 << 3) | (U32)(1 << 7) | ((U32)1 << 31))
+        __write(E1000_CTRL, ctrl)
+
+        // The reset reloads the MAC address from the card's EEPROM.
+        U32 lo = __read(E1000_RAL)
+        U32 hi = __read(E1000_RAH)
+        for (U32 i = 0; i < 4; i++) address[i] = (lo >> (i * 8)) & 0xFF
+        address[4] = hi & 0xFF
+        address[5] = (hi >> 8) & 0xFF
+        __write(E1000_RAL, lo)
+        __write(E1000_RAH, hi | ((U32)1 << 31))         // receive what is sent to it
+
+        for (U32 i = 0; i < 128; i++) __write(E1000_MTA + i * 4, 0)
+
+        // Rings must be 16-byte aligned, as malloc's blocks are.
+        rxRing = (volatile U64*)malloc(E1000_RX_COUNT * 16)
+        txRing = (volatile U64*)malloc(E1000_TX_COUNT * 16)
+        rxBuffers = (U8*)malloc(E1000_RX_COUNT * E1000_BUFFER)
+        txBuffers = (U8*)malloc(E1000_TX_COUNT * E1000_BUFFER)
+
+        for (U32 i = 0; i < E1000_RX_COUNT; i++) {
+            rxRing[i * 2] = Paging.physical(rxBuffers + i * E1000_BUFFER)
+            rxRing[i * 2 + 1] = 0
+        }
+        for (U32 i = 0; i < E1000_TX_COUNT; i++) {
+            txRing[i * 2] = Paging.physical(txBuffers + i * E1000_BUFFER)
+            txRing[i * 2 + 1] = (U64)1 << 32            // done: free to use
+        }
+
+        U64 rx = Paging.physical((const U0*)rxRing)
+        __write(E1000_RDBAL, (U32)rx)
+        __write(E1000_RDBAH, (U32)(rx >> 32))
+        __write(E1000_RDLEN, E1000_RX_COUNT * 16)
+        __write(E1000_RDH, 0)
+        __write(E1000_RDT, E1000_RX_COUNT - 1)
+        // Enable, accept broadcast, 2048-byte buffers, strip the CRC.
+        __write(E1000_RCTL, (1 << 1) | (1 << 15) | (1 << 26))
+
+        U64 tx = Paging.physical((const U0*)txRing)
+        __write(E1000_TDBAL, (U32)tx)
+        __write(E1000_TDBAH, (U32)(tx >> 32))
+        __write(E1000_TDLEN, E1000_TX_COUNT * 16)
+        __write(E1000_TDH, 0)
+        __write(E1000_TDT, 0)
+        __write(E1000_TIPG, 0x0060200A)
+        // Enable, pad short packets, usual collision settings.
+        __write(E1000_TCTL, (1 << 1) | (1 << 3) | (0x0F << 4) | (0x40 << 12))
+        return 1
+    }
+
+    // Send one Ethernet frame (without CRC). Returns 0 if the card is not
+    // sending anymore (ring full).
+    U8 send(const U8* frame, U32 length) {
+        if (!mmio || length > 1514) return 0
+        // The card sets "done" (bit 32) once it has sent a descriptor.
+        for (U32 spin = 0; !(txRing[txNext * 2 + 1] & ((U64)1 << 32)); spin++) {
+            if (spin > 1000000) return 0
+        }
+        memcpy(txBuffers + txNext * E1000_BUFFER, frame, length)
+        // End of packet, add the CRC, report when done.
+        txRing[txNext * 2 + 1] = length | ((U64)(0x01 | 0x02 | 0x08) << 24)
+        txNext = (txNext + 1) % E1000_TX_COUNT
+        __write(E1000_TDT, txNext)
+        return 1
+    }
+
+    // Copy the next received frame to `out` (E1000_BUFFER bytes). Returns
+    // its length, 0 if there is none.
+    U32 receive(U8* out) {
+        if (!mmio) return 0
+        while (1) {
+            U64 d = rxRing[rxNext * 2 + 1]
+            if (!(d & ((U64)1 << 32))) return 0
+            U32 length = d & 0xFFFF
+            U8 whole = (d >> 33) & 1            // end of packet: fits one buffer
+            U8 errors = (d >> 40) & 0xFF
+            if (length > E1000_BUFFER) length = 0
+            memcpy(out, rxBuffers + rxNext * E1000_BUFFER, length)
+
+            // Give the buffer back to the card.
+            rxRing[rxNext * 2 + 1] = 0
+            __write(E1000_RDT, rxNext)
+            rxNext = (rxNext + 1) % E1000_RX_COUNT
+            if (whole && !errors && length) return length
+        }
+    }
+}

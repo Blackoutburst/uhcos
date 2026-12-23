@@ -21,7 +21,8 @@ ifeq ($(ARCH),x86_64)
     #    -device qemu-xhci \
     #    -device usb-kbd \
     #    -device usb-mouse
-    QEMU_CPU :=
+    # RDRAND: random numbers for TLS (programs/browser/tls.c).
+    QEMU_CPU := -cpu qemu64,+rdrand
     # Persistent FAT32 data disk on a legacy IDE controller (q35 only has
     # AHCI, which the ATA PIO driver can't talk to). Created once, never
     # deleted by clean: delete data.img yourself to start from scratch.
@@ -31,6 +32,11 @@ ifeq ($(ARCH),x86_64)
         -device piix3-ide,id=ide \
         -drive id=data,file=$(DATA_IMG),format=raw,if=none \
         -device ide-hd,drive=data,bus=ide.0
+    # Network card the kernel has a driver for, on QEMU's own little network
+    # (NAT to the host's: outgoing connections work, DHCP and DNS included).
+    QEMU_NETWORK := \
+        -netdev user,id=net0 \
+        -device e1000,netdev=net0
 else
     QEMU_MACHINE := -M virt
     ifeq ($(ARCH),aarch64)
@@ -54,6 +60,7 @@ override QEMUFLAGS := \
     $(QEMU_CPU) \
     $(QEMU_DEVICES) \
     $(QEMU_DATA_DISK) \
+    $(QEMU_NETWORK) \
     $(QEMUFLAGS)
 override QEMU_UEFI_FW := \
     -drive if=pflash,unit=0,format=raw,file=edk2-ovmf-bins/ovmf-code-$(ARCH).fd,readonly=on \
@@ -169,15 +176,23 @@ sdk: kernel/.deps-obtained
 # SDK that gets shipped is the one tested) and copy it to /bin/<name>.elf on
 # the data disk, where the shell finds it as `<name>`.
 # Program names must fit FAT 8.3: at most 8 characters.
+# A program's `flags` file, if it has one, holds more unholy-cc arguments
+# (paths from here): include directories, objects to link with...
 .PHONY: programs
-programs: sdk | $(DATA_IMG)
+programs: sdk bearssl | $(DATA_IMG)
 	@mdir -i $(DATA_IMG) ::/bin >/dev/null 2>&1 || mmd -i $(DATA_IMG) ::/bin
 	@set -e; for d in programs/*/; do \
 		n=$$(basename $$d); \
 		echo "  PROG $$n"; \
-		$(SDK_DIST)/bin/unholy-cc -o $$d$$n.elf $$(ls $$d*.c $$d*.cc $$d*.cpp $$d*.uhc 2>/dev/null); \
+		$(SDK_DIST)/bin/unholy-cc -o $$d$$n.elf $$(ls $$d*.c $$d*.cc $$d*.cpp $$d*.uhc 2>/dev/null) \
+			$$(cat $${d}flags 2>/dev/null); \
 		mcopy -o -i $(DATA_IMG) $$d$$n.elf ::/bin/$$n.elf; \
 	done
+
+# BearSSL (TLS), downloaded and built once for the programs that use it.
+.PHONY: bearssl
+bearssl: sdk
+	ports/bearssl/build $(SDK_DIST)/bin/unholy-cc
 
 # Doom (doomgeneric + the shareware WAD, both downloaded by get-doom). Type
 # `doom` in the shell. The WAD and the savegames are in /doom on the data disk.
