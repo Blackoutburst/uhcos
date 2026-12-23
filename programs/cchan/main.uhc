@@ -297,12 +297,13 @@ static U0 takeMessages() {
     ChatPage page
     ChatMessage m
     U8 atEnd = scrollY >= maxScroll()
-    U32 before = bubbleCount
     if (pageOpen(&page, link.page, link.pageLength)) {
-        if (page.left) unseen = !atEnd
+        U8 some = page.left > 0         // pageNext counts it down
+        if (some) unseen = !atEnd
         while (pageNext(&page, &m)) addMessage(&m)
         memcpy(link.cursor, page.cursor, sizeof(link.cursor))
-        if (page.left || bubbleCount != before) place(atEnd)
+        // Not only if there are more bubbles: at MAX_BUBBLES there never are.
+        if (some) place(atEnd)
     }
     Link.barrier()
     link.arrived = 0
