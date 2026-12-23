@@ -241,25 +241,26 @@ class Window:
         gap = max(len(run) for run in "".join(" x"[e] for e in empty).split(" "))
         return gap < 16 and self.color(color, (x, y + h - 46 - 30, w - 8, 14)) > 0.1
 
+    def settled(self, bottom=0):
+        """history(), once it does not change any more."""
+        now = self.history(bottom)
+        while True:
+            self.os.sleep_guest(0.3)
+            now, last = self.history(bottom), now
+            if now == last:
+                return now
+
     def everything(self):
         """The whole history, one screen after the other from the end."""
-        def settled():
-            now = self.history()
-            while True:
-                self.os.sleep_guest(0.3)
-                now, last = self.history(), now
-                if now == last:
-                    return now
-
         self.os.click(WINDOW[0] + 60, WINDOW[1] + WINDOW[3] - 20)      # the mouse out of the picture
         for _ in range(20):
             self.os.keys("pgdn")
         self.os.sleep_guest(1)
-        screens = [settled()]
+        screens = [self.settled()]
         tries = 0
         while tries < 2:        # no change twice: the top, not a lost key
             self.os.keys("pgup")
-            screen = settled()
+            screen = self.settled()
             tries = tries + 1 if screen == screens[-1] else 0
             if not tries:
                 screens.append(screen)
@@ -300,7 +301,7 @@ def talk():
         os.wait("message at the server", lambda: len(chat.keys) == 1)
         chat.say("Yes!\n\nIt really does :)\n\nI even get a window of my own.")
         reads = chat.reads()
-        os.wait("two more reads", lambda: chat.reads() >= reads + 2)
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
         os.screenshot("reply")
         expect("sent once", chat.mine()[-1] == "Hello C-chan! Does this look right on UnholyC OS?" and len(chat.posts()) == 1)
 
@@ -309,13 +310,13 @@ def talk():
                  "\U0001F60A \u2764\uFE0F \U0001F44D and what the font has not: \u4f60\u597d \U0001F995")
         chat.say(b"Not UTF-8: \xff\xfe \xc3( \xed\xa0\x80 end, controls \x01\x1b[31m, color c[255000000;code")
         reads = chat.reads()
-        os.wait("two more reads", lambda: chat.reads() >= reads + 2)
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
         os.screenshot("utf8")
 
         chat.say("A long one. " + "Words that wrap at the edge of the bubble, " * 12
                  + "\nand-one-word-longer-than-a-line-" + "x" * 90, cut=1)
         reads = chat.reads()
-        os.wait("two more reads", lambda: chat.reads() >= reads + 2)
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
         os.screenshot("wrap")
 
         # Scrolled up, the view stays where it is when something arrives.
@@ -327,7 +328,7 @@ def talk():
         os.wait("scrolling with the wheel", lambda: os.screen().data != above)
         chat.say("Did you see this?")
         reads = chat.reads()
-        os.wait("two more reads", lambda: chat.reads() >= reads + 2)
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
         os.screenshot("scrolled")
         os.keys("pgdn"), os.keys("pgdn"), os.keys("pgdn"), os.keys("pgdn")
 
@@ -396,12 +397,11 @@ def full(name, count):
         # Scrolled up, the oldest go away above: what is shown stays.
         for _ in range(3):
             os.keys("pgup")
-        time.sleep(0.5)
-        shown = window.history(40)          # below: "New messages below"
+        shown = window.settled(40)          # below: "New messages below"
         chat.say("Arrived while scrolled up")
         reads = chat.reads()
         os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
-        expect("the view stayed", window.history(40) == shown)
+        expect("the view stayed", window.settled(40) == shown)
         os.screenshot("scrolled")
         for _ in range(4):
             os.keys("pgdn")
@@ -568,7 +568,7 @@ def trouble():
         window.no_notice("another one runs")
         chat.say("Still here :)")
         reads = chat.reads()
-        os.wait("two more reads", lambda: chat.reads() >= reads + 2)
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
         os.screenshot("restarted")
         window.close()
     expect("no broken rules %r" % chat.problems, not chat.problems)
@@ -592,14 +592,14 @@ def wrong_answers(name, answers):
             window.no_notice(what + ": fine again")
         chat.say("Still here :)")
         reads = chat.reads()
-        os.wait("two more reads", lambda: chat.reads() >= reads + 2)
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
         os.screenshot("after")
         expect("nothing of it is shown", window.color(HERS) < 0.05)     # two small bubbles
 
         # As much as an answer may hold, in one word and in empty lines.
         chat.say("y" * 20000 + "\n\nz" * 7000)
         reads = chat.reads()
-        os.wait("two more reads", lambda: chat.reads() >= reads + 2)
+        os.wait_guest("two more reads", lambda: chat.reads() >= reads + 2)
         os.type("ok\n")
         os.wait("a message after the big one", lambda: chat.mine() == ["ok"])
         os.screenshot("big")
